@@ -29,12 +29,15 @@ dist/
 # Outputs del proyecto
 outputs/
 
-# Terraform
-terraform/**/.terraform/
-terraform/**/*.tfstate
-terraform/**/*.tfstate.backup
-terraform/**/*.zip
-terraform/**/.terraform.lock.hcl
+# Terraform — patrones sin prefijo de ruta para que apliquen en CUALQUIER carpeta,
+# incluida la raíz del repo (el tfstate de la raíz se colaba con el patrón anterior)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+*.zip
+.terraform.lock.hcl
 
 # Build
 build/

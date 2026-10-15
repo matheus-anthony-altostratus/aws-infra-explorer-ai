@@ -177,6 +177,7 @@ def _run_analysis(params):
 
         _save_status(s3_prefix, {
             "status":        "completed",
+            "extraction_errors": orchestrator.errors,
             "account_id":    account_id,
             "account_name":  account_name,
             "group_name":    group_name,

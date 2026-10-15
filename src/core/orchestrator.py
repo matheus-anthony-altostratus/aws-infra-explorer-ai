@@ -31,6 +31,9 @@ class InfraOrchestrator:
     def __init__(self, session: SessionManager):
         self.session = session
         self.region_name = session.region_name
+        # Servicios cuya extracción falló. Se propagan al status.json para que el
+        # ingeniero sepa que el inventario está incompleto antes de entregarlo.
+        self.errors = []
 
     def collect(self) -> InfrastructureData:
         extractors = {
@@ -58,11 +61,13 @@ class InfraOrchestrator:
         }
 
         results = {}
+        self.errors = []
         for name, extract_fn in extractors.items():
             try:
                 results[name] = extract_fn()
             except Exception as e:
                 print(f"  Advertencia: No se pudo extraer {name}: {e}")
+                self.errors.append({"service": name, "error": str(e)})
                 results[name] = None if name == "IAM" else []
 
         return InfrastructureData(

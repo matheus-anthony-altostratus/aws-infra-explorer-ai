@@ -1,0 +1,9 @@
+# Copia este fichero a terraform.tfvars y rellena los valores.
+# terraform.tfvars está en .gitignore: nunca se sube al repositorio.
+
+outputs_bucket_name = "infra-explorer-outputs-sandbox"
+outputs_bucket_arn  = "arn:aws:s3:::infra-explorer-outputs-sandbox"
+
+# Vacío en local: el token real vive en Secrets Manager
+# (secreto infra-explorer/notion-token, lo lee la Lambda en tiempo de ejecución)
+notion_token = ""

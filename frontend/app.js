@@ -9,16 +9,56 @@ const CLIENT_ID  = "1hk5o7m7h2pkvbc5eh79tdgg8n";
 // actividad) y es también el token que espera el authorizer JWT de API Gateway.
 function getToken() { return localStorage.getItem("id_token") || localStorage.getItem("access_token"); }
 
-function saveTokens(accessToken, idToken, expiresIn) {
+function saveTokens(accessToken, idToken, expiresIn, refreshToken) {
     localStorage.setItem("access_token", accessToken);
     localStorage.setItem("id_token", idToken);
     localStorage.setItem("token_expiry", Date.now() + expiresIn * 1000);
+    // Cognito no devuelve refresh_token al renovar: solo se guarda si viene uno nuevo
+    if (refreshToken) localStorage.setItem("refresh_token", refreshToken);
 }
 
 function clearTokens() {
     localStorage.removeItem("access_token");
     localStorage.removeItem("id_token");
     localStorage.removeItem("token_expiry");
+    localStorage.removeItem("refresh_token");
+}
+
+// Renueva la sesión con el refresh token (validez 30 días) sin pedir la contraseña.
+// Devuelve true si lo consiguió.
+async function refreshSession() {
+    const refreshToken = localStorage.getItem("refresh_token");
+    if (!refreshToken) return false;
+    try {
+        const data = await cognitoRequest("AWSCognitoIdentityProviderService.InitiateAuth", {
+            AuthFlow: "REFRESH_TOKEN_AUTH",
+            ClientId: CLIENT_ID,
+            AuthParameters: { REFRESH_TOKEN: refreshToken },
+        });
+        const t = data.AuthenticationResult;
+        if (!t || !t.AccessToken) return false;
+        saveTokens(t.AccessToken, t.IdToken, t.ExpiresIn, t.RefreshToken || refreshToken);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Vigila la caducidad en segundo plano. Como todas las llamadas leen getToken()
+// desde localStorage en el momento de ejecutarse, al renovar aquí se benefician
+// todas sin tener que modificarlas.
+let _sessionKeeper = null;
+
+function startSessionKeeper() {
+    if (_sessionKeeper) return;
+    _sessionKeeper = setInterval(async () => {
+        const expiry = parseInt(localStorage.getItem("token_expiry") || "0");
+        if (!expiry) return;
+        if (expiry - Date.now() < 600000) {            // quedan menos de 10 minutos
+            const ok = await refreshSession();
+            if (!ok) { clearTokens(); showAuthScreen("login"); }
+        }
+    }, 120000);                                        // comprueba cada 2 minutos
 }
 
 function isTokenValid() {
@@ -54,7 +94,7 @@ async function login(email, password) {
         return { challenge: "NEW_PASSWORD_REQUIRED", session: data.Session, username: email };
     }
     const t = data.AuthenticationResult;
-    saveTokens(t.AccessToken, t.IdToken, t.ExpiresIn);
+    saveTokens(t.AccessToken, t.IdToken, t.ExpiresIn, t.RefreshToken);
     return { success: true };
 }
 
@@ -85,7 +125,7 @@ async function setNewPassword(username, newPassword, session) {
         ChallengeResponses: { USERNAME: username, NEW_PASSWORD: newPassword },
     });
     const t = data.AuthenticationResult;
-    saveTokens(t.AccessToken, t.IdToken, t.ExpiresIn);
+    saveTokens(t.AccessToken, t.IdToken, t.ExpiresIn, t.RefreshToken);
     return { success: true };
 }
 
@@ -93,11 +133,15 @@ function logout() { clearTokens(); showAuthScreen("login"); }
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
-window.addEventListener("load", () => {
+window.addEventListener("load", async () => {
     if (!isTokenValid()) {
-        showAuthScreen("login");
-        document.body.style.visibility = "visible";
-        return;
+        // Caducó, pero si el refresh token sigue vivo se entra sin pedir contraseña
+        const renewed = await refreshSession();
+        if (!renewed) {
+            showAuthScreen("login");
+            document.body.style.visibility = "visible";
+            return;
+        }
     }
     const email = getUserEmail();
     if (email) {
@@ -111,6 +155,7 @@ window.addEventListener("load", () => {
 async function initApp() {
     document.getElementById("auth-screen").style.display = "none";
     document.getElementById("app-screen").style.display = "block";
+    startSessionKeeper();
     await _fetchAccounts();
     navigate("home");
 }
@@ -682,9 +727,28 @@ async function pollStatus(analysisId) {
     }
 }
 
+// Avisa si algún extractor falló: el informe se generó con datos incompletos.
+function renderExtractionWarnings(errors) {
+    const prev = document.getElementById("extraction-warning");
+    if (prev) prev.remove();
+    if (!errors || !errors.length) return;
+    const section = document.getElementById("results-section");
+    if (!section) return;
+    const items = errors.map(e =>
+        `<li><strong>${_escHtml(e.service || "")}</strong>: ${_escHtml(e.error || "")}</li>`
+    ).join("");
+    section.insertAdjacentHTML("afterbegin", `
+        <div id="extraction-warning" style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.3); border-radius:12px; padding:16px 20px; margin-bottom:20px;">
+            <p style="margin:0 0 8px; font-size:14px; font-weight:600; color:#fbbf24;">⚠️ Inventario incompleto — ${errors.length} servicio${errors.length === 1 ? "" : "s"} no se pudo extraer</p>
+            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);">La documentación y el diagrama se generaron sin estos datos. Revisa los permisos del rol <code>infra-explorer-read-only</code> en la cuenta del cliente antes de entregar el informe.</p>
+            <ul style="margin:0; padding-left:20px; font-size:12px; color:var(--text-secondary); line-height:1.6;">${items}</ul>
+        </div>`);
+}
+
 function showResults(data) {
     document.getElementById("docContent").innerHTML = marked.parse(data.documentation);
     document.getElementById("sugContent").innerHTML = marked.parse(data.suggestions);
+    renderExtractionWarnings(data.extraction_errors);
     renderChanges(data.changes);
     renderNetworkPreview(data.diagram);
     const downloadLinks = document.getElementById("downloadLinks");

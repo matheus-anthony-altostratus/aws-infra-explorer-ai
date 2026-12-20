@@ -774,7 +774,7 @@
 
                         <div style="background:rgba(1,102,255,0.08); border:1px solid rgba(1,102,255,0.2); border-radius:8px; padding:12px 14px; margin-bottom:20px;">
                             <p style="font-size:12px; color:#60a5fa; margin:0; line-height:1.6;">
-                                🔐 Se asumirá el rol <code style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code> en la cuenta indicada mediante STS AssumeRole. Credenciales temporales de 1 hora.
+                                🔐 Se asumirá el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code> en la cuenta indicada mediante STS AssumeRole. Credenciales temporales de 1 hora.
                                 <a onclick="navigate('guide')" style="color:#93c5fd; cursor:pointer; text-decoration:underline;">Ver guía de configuración →</a>
                             </p>
                         </div>
@@ -803,7 +803,7 @@
                         <span style="font-size:20px;">✅</span>
                         <div>
                             <p style="font-size:14px; font-weight:600; color:#34d399; margin:0;">Análisis completado</p>
-                            <p style="font-size:13px; color:var(--text-secondary); margin:2px 0 0;">Región: <span id="resultRegion" style="color:var(--text-primary);"></span></p>
+                            <p style="font-size:13px; color:var(--text-secondary); margin:2px 0 0;">Región: <span id="resultRegion" style="color:var(--text-primary);"></span><span id="resultDuration"></span></p>
                         </div>
                     </div>
 
@@ -887,7 +887,7 @@
 
                         <div style="background:rgba(1,102,255,0.08); border:1px solid rgba(1,102,255,0.2); border-radius:8px; padding:12px 14px; margin-bottom:20px;">
                             <p style="font-size:12px; color:#60a5fa; margin:0; line-height:1.6;">
-                                🔗 Cada cuenta se analiza con el rol <code style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code>. Las conexiones se detectan cruzando los recursos y se explican con IA.
+                                🔗 Cada cuenta se analiza con el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code>. Las conexiones se detectan cruzando los recursos y se explican con IA.
                             </p>
                         </div>
 
@@ -1139,6 +1139,7 @@
                     <div style="margin-bottom:24px;">
                         <label style="display:block; font-size:12px; font-weight:500; color:var(--text-secondary); margin-bottom:6px;">Región por defecto</label>
                         <select id="acc-region" class="input-field">
+                            <option value="eu-south-2">EU South 2 — España</option>
                             <option value="eu-west-1">EU West 1 — Ireland</option>
                             <option value="eu-west-2">EU West 2 — London</option>
                             <option value="eu-west-3">EU West 3 — Paris</option>
@@ -1293,7 +1294,7 @@
         {
             "Effect": "Allow",
             "Principal": {
-                "AWS": "arn:aws:iam::590183851235:role/infra-explorer-lambda-role"
+                "AWS": "arn:aws:iam::&lt;PENDIENTE DE CONFIG&gt;:role/infra-explorer-lambda-role"
             },
             "Action": "sts:AssumeRole"
         }
@@ -1323,8 +1324,8 @@
                         </div>
                         <p style="color:var(--text-secondary); font-size:13px; margin:0 0 10px;">En "Role name" escribe exactamente:</p>
                         <div class="code-block" style="position:relative; padding:12px 16px;">
-                            <button class="copy-btn" onclick="copyText('infra-explorer-read-only', this)">📋 Copiar</button>
-                            <code style="font-size:15px; color:#34d399;">infra-explorer-read-only</code>
+                            <button class="copy-btn" onclick="copyText((window.APP_CONFIG||{}).readerRoleName || 'infra-explorer-read-only', this)">📋 Copiar</button>
+                            <code data-cfg="readerRole" style="font-size:15px; color:#34d399;">infra-explorer-read-only</code>
                         </div>
                         <p style="color:var(--text-secondary); font-size:13px; margin:12px 0 0;">Clic en <strong style="color:var(--text-primary);">Create role</strong></p>
                     </div>
@@ -1371,6 +1372,9 @@
     </div>
     </div> <!-- cierra app-screen -->
 
+    <!-- config.js lo genera scripts/deploy.sh desde los outputs de Terraform.
+         Debe cargarse antes que app.js. -->
+    <script src="config.js"></script>
     <script src="nav.js"></script>
     <script src="app.js"></script>
 </body>

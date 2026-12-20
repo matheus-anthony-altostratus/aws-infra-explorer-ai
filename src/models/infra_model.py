@@ -270,6 +270,10 @@ class DynamoDBTable(CloudResource):
 @dataclass
 class InfrastructureData:
     region: str = ""
+    # Se rellenan desde STS con la identidad real de la sesión asumida, así el
+    # inventario y el diagrama dicen a qué cuenta corresponden de verdad.
+    account_id: str = ""
+    reader_role: str = ""
     vpcs: List[VPC] = field(default_factory=list)
     internet_gateways: List[InternetGateway] = field(default_factory=list)
     nat_gateways: List[NATGateway] = field(default_factory=list)

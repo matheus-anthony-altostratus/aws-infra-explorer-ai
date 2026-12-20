@@ -220,9 +220,10 @@ class DrawioGenerator:
         # ── Bloque de metadatos ───────────────────────────────────────────────
         now_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
         meta_lines = [
+            f"🏢  Cuenta AWS:  {infra.account_id or 'no identificada'}",
             f"🌍  Región analizada:  {infra.region}",
             f"📅  Fecha del análisis:  {now_str}",
-            f"🔒  Acceso via:  STS AssumeRole — infra-explorer-read-only (solo lectura)",
+            f"🔒  Acceso via:  STS AssumeRole — {infra.reader_role or 'rol de solo lectura'} (solo lectura)",
         ]
         my = 72
         for line in meta_lines:

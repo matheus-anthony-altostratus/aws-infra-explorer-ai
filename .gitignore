@@ -36,8 +36,16 @@ outputs/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+# Los var-file por entorno SÍ se versionan: no llevan secretos (el token de
+# Notion vive en Secrets Manager) y son lo que permite reproducir el despliegue
+# en cada cuenta. NO metas credenciales en estos ficheros.
+!**/envs/*.tfvars
 *.zip
 .terraform.lock.hcl
+
+# Config del frontend — la genera scripts/deploy.sh desde los outputs de
+# Terraform y su contenido depende de la cuenta AWS donde se despliegue
+frontend/config.js
 
 # Build
 build/

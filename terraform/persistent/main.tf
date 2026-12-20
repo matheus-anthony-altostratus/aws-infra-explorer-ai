@@ -21,3 +21,6 @@ provider "aws" {
     }
   }
 }
+
+# Salvaguarda: detecta la cuenta del perfil activo (ver precondition en s3.tf)
+data "aws_caller_identity" "current" {}

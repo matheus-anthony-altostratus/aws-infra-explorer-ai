@@ -1,6 +1,43 @@
-const API_URL    = "https://gh41sneumj.execute-api.eu-west-1.amazonaws.com";
-const COGNITO_URL = "https://cognito-idp.eu-west-1.amazonaws.com";
-const CLIENT_ID  = "1hk5o7m7h2pkvbc5eh79tdgg8n";
+// ─── Configuración ───────────────────────────────────────────────────────────
+// La genera scripts/deploy.sh en config.js desde los outputs de Terraform.
+// A propósito no hay valores por defecto: si falta la configuración la app no
+// arranca, en lugar de apuntar en silencio a la cuenta AWS equivocada.
+const CFG = window.APP_CONFIG || null;
+
+if (!CFG || !CFG.apiUrl || !CFG.clientId) {
+    document.addEventListener("DOMContentLoaded", () => {
+        document.body.style.visibility = "visible";
+        document.body.innerHTML =
+            '<div style="font-family:system-ui;background:#0a0f1e;color:#f1f5f9;min-height:100vh;padding:48px;">' +
+            '<h1 style="font-size:18px;color:#f472b6;margin:0 0 10px;">Configuración no encontrada</h1>' +
+            '<p style="font-size:14px;color:#94a3b8;margin:0;">Falta <code>config.js</code> o está incompleto. ' +
+            'Se genera al desplegar con <code>./scripts/deploy.sh frontend</code>.</p></div>';
+    });
+    throw new Error("config.js ausente o incompleto");
+}
+
+const API_URL     = CFG.apiUrl;
+const COGNITO_URL = CFG.cognitoUrl;
+const CLIENT_ID   = CFG.clientId;
+
+// Inyecta en el HTML los valores que dependen de la cuenta: el ARN del rol de
+// la Lambda en la trust policy de la guía y el nombre del rol de lectura.
+function applyConfigToDom() {
+    const pre = document.getElementById("trust-policy-json");
+    if (pre) {
+        pre.textContent = JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [{
+                Effect: "Allow",
+                Principal: { AWS: CFG.lambdaRoleArn },
+                Action: "sts:AssumeRole",
+            }],
+        }, null, 4);
+    }
+    document.querySelectorAll('[data-cfg="readerRole"]').forEach(el => {
+        el.textContent = CFG.readerRoleName;
+    });
+}
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -155,6 +192,7 @@ window.addEventListener("load", async () => {
 async function initApp() {
     document.getElementById("auth-screen").style.display = "none";
     document.getElementById("app-screen").style.display = "block";
+    applyConfigToDom();
     startSessionKeeper();
     await _fetchAccounts();
     navigate("home");
@@ -704,21 +742,79 @@ async function analyze() {
     }
 }
 
+// ─── Cronómetro del análisis ─────────────────────────────────────────────────
+// El timeout de la Lambda son 900s. Si se agota, el proceso muere sin poder
+// escribir el estado de error, así que el status.json se queda en "processing"
+// para siempre. Por eso el polling necesita su propio límite: sin él la pantalla
+// giraría indefinidamente sin decir nada.
+const ANALYSIS_TIMEOUT_SECONDS = 960;   // 900 de la Lambda + margen
+
+let _analysisTimer = null;
+let _analysisStart = null;
+let _analysisStep  = "";
+
+function formatDuration(seconds) {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return m > 0 ? `${m} min ${String(s).padStart(2, "0")} s` : `${s} s`;
+}
+
+function startAnalysisTimer(labelEl) {
+    stopAnalysisTimer();
+    _analysisStart = Date.now();
+    _analysisStep  = "Iniciando análisis...";
+    _analysisTimer = setInterval(() => {
+        if (!labelEl) return;
+        const secs = Math.floor((Date.now() - _analysisStart) / 1000);
+        labelEl.textContent = `${_analysisStep}  ·  ${formatDuration(secs)}`;
+    }, 1000);
+}
+
+function stopAnalysisTimer() {
+    if (_analysisTimer) { clearInterval(_analysisTimer); _analysisTimer = null; }
+}
+
+function analysisElapsedSeconds() {
+    return _analysisStart ? Math.floor((Date.now() - _analysisStart) / 1000) : 0;
+}
+
 async function pollStatus(analysisId) {
     const errorBox  = document.getElementById("error-box");
     const stepLabel = document.getElementById("step-label");
+
+    startAnalysisTimer(stepLabel);
+
     while (true) {
         await sleep(5000);
         try {
             const response = await fetch(`${API_URL}/status/${analysisId}`, {
                 headers: { "Authorization": `Bearer ${getToken()}` },
             });
-            if (response.status === 401) { clearTokens(); showAuthScreen("login"); return; }
+            if (response.status === 401) {
+                stopAnalysisTimer(); clearTokens(); showAuthScreen("login"); return;
+            }
             const data = await response.json();
-            if (data.step && stepLabel) stepLabel.textContent = data.step;
-            if (data.status === "completed") { showResults(data); return; }
+
+            // El backend manda started_at: así el cronómetro es exacto aunque
+            // se recargue la página a mitad del análisis.
+            if (data.started_at) {
+                const t = Date.parse(data.started_at);
+                if (!isNaN(t)) _analysisStart = t;
+            }
+            if (data.step) _analysisStep = data.step;
+
+            if (data.status === "completed") { stopAnalysisTimer(); showResults(data); return; }
             if (data.status === "error") throw new Error(data.error || "Error durante el análisis");
+
+            if (analysisElapsedSeconds() > ANALYSIS_TIMEOUT_SECONDS) {
+                throw new Error(
+                    `El análisis superó el tiempo máximo (${formatDuration(ANALYSIS_TIMEOUT_SECONDS)}) ` +
+                    `y se quedó en "${_analysisStep}". Lo más probable es que la función agotara su ` +
+                    `tiempo de ejecución. Revisa los logs de CloudWatch de infra-explorer-analyzer.`
+                );
+            }
         } catch (error) {
+            stopAnalysisTimer();
             errorBox.textContent = error.message;
             errorBox.style.display = "block";
             setLoading(false);
@@ -740,7 +836,7 @@ function renderExtractionWarnings(errors) {
     section.insertAdjacentHTML("afterbegin", `
         <div id="extraction-warning" style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.3); border-radius:12px; padding:16px 20px; margin-bottom:20px;">
             <p style="margin:0 0 8px; font-size:14px; font-weight:600; color:#fbbf24;">⚠️ Inventario incompleto — ${errors.length} servicio${errors.length === 1 ? "" : "s"} no se pudo extraer</p>
-            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);">La documentación y el diagrama se generaron sin estos datos. Revisa los permisos del rol <code>infra-explorer-read-only</code> en la cuenta del cliente antes de entregar el informe.</p>
+            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);">La documentación y el diagrama se generaron sin estos datos. Revisa los permisos del rol <code>${_escHtml(CFG.readerRoleName)}</code> en la cuenta del cliente antes de entregar el informe.</p>
             <ul style="margin:0; padding-left:20px; font-size:12px; color:var(--text-secondary); line-height:1.6;">${items}</ul>
         </div>`);
 }
@@ -765,6 +861,14 @@ function showResults(data) {
         downloadLinks.innerHTML += `<a href="${url}" target="_blank" class="download-btn ${isPrimary ? "primary" : ""}">${label}</a>`;
     }
     document.getElementById("resultRegion").textContent = data.region;
+
+    const durEl = document.getElementById("resultDuration");
+    if (durEl) {
+        const secs = data.duration_seconds;
+        durEl.innerHTML = (secs || secs === 0)
+            ? `&nbsp;·&nbsp;Duración: <span style="color:var(--text-primary);">${formatDuration(secs)}</span>`
+            : "";
+    }
     document.getElementById("form-section").style.display = "none";
     document.getElementById("results-section").style.display = "block";
     setLoading(false);

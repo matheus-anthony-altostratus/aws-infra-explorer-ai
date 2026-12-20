@@ -21,7 +21,7 @@ resource "aws_cognito_user_pool" "main" {
 
         <p><strong>Pasos a seguir:</strong></p>
         <ol>
-          <li>Entra en <a href="https://d2y8h0jbecvclg.cloudfront.net">https://d2y8h0jbecvclg.cloudfront.net</a></li>
+          <li>Entra en <a href="${var.frontend_url}">${var.frontend_url}</a></li>
           <li>Inicia sesión con tu correo y la <em>contraseña temporal</em> de arriba.</li>
           <li>La aplicación te pedirá inmediatamente que <strong>establezcas tu contraseña definitiva</strong>. Esa será la que uses a partir de ese momento.</li>
         </ol>
@@ -67,6 +67,22 @@ resource "aws_cognito_user_pool" "main" {
   user_pool_add_ons {
     advanced_security_mode = "OFF"
   }
+
+  # Corta el plan en seco si el perfil AWS activo apunta a otra cuenta.
+  # Va en el user pool porque es el recurso central del stack y así el error
+  # salta antes de que se imprima cualquier otra cosa.
+  lifecycle {
+    precondition {
+      condition = var.expected_account_id == "" || data.aws_caller_identity.current.account_id == var.expected_account_id
+      error_message = join("", [
+        "Cuenta AWS incorrecta. Credenciales activas: ",
+        data.aws_caller_identity.current.account_id,
+        ". Este workspace ('", terraform.workspace, "') espera: ",
+        var.expected_account_id,
+        ". Revisa el perfil de aws-vault y el workspace seleccionado."
+      ])
+    }
+  }
 }
 
 resource "aws_cognito_user_pool_client" "web" {
@@ -83,8 +99,8 @@ resource "aws_cognito_user_pool_client" "web" {
   supported_identity_providers         = ["COGNITO"]
 
   # URLs de callback (CloudFront)
-  callback_urls = ["https://d2y8h0jbecvclg.cloudfront.net/callback"]
-  logout_urls   = ["https://d2y8h0jbecvclg.cloudfront.net"]
+  callback_urls = ["${var.frontend_url}/callback"]
+  logout_urls   = [var.frontend_url]
 
   # Tokens
   access_token_validity  = 60 # minutos

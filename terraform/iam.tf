@@ -31,7 +31,7 @@ resource "aws_iam_role_policy" "lambda_custom" {
         Action = "bedrock:InvokeModel"
         Resource = [
           "arn:aws:bedrock:*::foundation-model/*",
-          "arn:aws:bedrock:*:590183851235:inference-profile/*"
+          "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/*"
         ]
       },
       {
@@ -58,7 +58,7 @@ resource "aws_iam_role_policy" "lambda_custom" {
         Action = "sts:AssumeRole"
         Resource = [
           aws_iam_role.reader.arn,
-          "arn:aws:iam::*:role/infra-explorer-read-only"
+          "arn:aws:iam::*:role/${var.client_reader_role_name}"
         ]
       },
       {
@@ -92,7 +92,7 @@ resource "aws_iam_role_policy" "lambda_custom" {
         Sid      = "NotionSecret"
         Effect   = "Allow"
         Action   = "secretsmanager:GetSecretValue"
-        Resource = "arn:aws:secretsmanager:*:590183851235:secret:infra-explorer/notion-token-*"
+        Resource = "arn:aws:secretsmanager:*:${data.aws_caller_identity.current.account_id}:secret:${var.project_name}/notion-token-*"
       }
     ]
   })

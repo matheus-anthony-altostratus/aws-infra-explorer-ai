@@ -13,7 +13,7 @@ resource "aws_lambda_function" "analyzer" {
   role          = aws_iam_role.lambda.arn
   handler       = "lambda_handler.handler"
   runtime       = "python3.12"
-  timeout       = 600
+  timeout       = 900 # máximo de Lambda. Las cuentas grandes pasan de 10 min
   memory_size   = 1024
 
   filename         = data.archive_file.lambda_placeholder.output_path
@@ -26,12 +26,23 @@ resource "aws_lambda_function" "analyzer" {
       HISTORY_TABLE        = aws_dynamodb_table.history.name
       NOTION_TOKEN         = var.notion_token
       COGNITO_USER_POOL_ID = aws_cognito_user_pool.main.id
+      BEDROCK_MODEL_ID     = var.bedrock_model_id
+      BEDROCK_MAX_TOKENS   = var.bedrock_max_tokens
+      CLIENT_READER_ROLE   = var.client_reader_role_name
     }
   }
 
   lifecycle {
     ignore_changes = [filename, source_code_hash]
   }
+}
+
+# Las invocaciones asíncronas se reintentan 2 veces por defecto. Como el análisis
+# se auto-invoca así, un timeout provocaba tres pasadas completas en silencio
+# (hasta 45 minutos) y el usuario viendo siempre el mismo mensaje. Un intento.
+resource "aws_lambda_function_event_invoke_config" "analyzer" {
+  function_name          = aws_lambda_function.analyzer.function_name
+  maximum_retry_attempts = 0
 }
 
 resource "aws_lambda_permission" "apigw" {

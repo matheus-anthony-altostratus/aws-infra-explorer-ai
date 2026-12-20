@@ -2,6 +2,20 @@
 resource "aws_s3_bucket" "frontend" {
   bucket        = "${var.project_name}-frontend-${var.environment}"
   force_destroy = true
+
+  # Corta el plan en seco si el perfil AWS activo apunta a otra cuenta.
+  lifecycle {
+    precondition {
+      condition = var.expected_account_id == "" || data.aws_caller_identity.current.account_id == var.expected_account_id
+      error_message = join("", [
+        "Cuenta AWS incorrecta. Credenciales activas: ",
+        data.aws_caller_identity.current.account_id,
+        ". Este workspace ('", terraform.workspace, "') espera: ",
+        var.expected_account_id,
+        ". Revisa el perfil de aws-vault y el workspace seleccionado."
+      ])
+    }
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "frontend" {
@@ -58,7 +72,9 @@ resource "aws_s3_bucket_cors_configuration" "outputs" {
   cors_rule {
     allowed_headers = ["*"]
     allowed_methods = ["GET"]
-    allowed_origins = ["https://d2y8h0jbecvclg.cloudfront.net"]
+    # Se deriva de la distribución de este mismo stack: al desplegar en otra
+    # cuenta se ajusta solo, sin tener que tocar la URL a mano.
+    allowed_origins = ["https://${aws_cloudfront_distribution.main.domain_name}"]
     max_age_seconds = 3600
   }
 }

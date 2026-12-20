@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 import uuid
 import boto3
 from boto3.dynamodb.conditions import Attr
@@ -21,6 +22,9 @@ NOTION_TOKEN        = os.environ.get("NOTION_TOKEN", "")
 NOTION_SECRET_NAME  = os.environ.get("NOTION_SECRET_NAME", "infra-explorer/notion-token")
 _notion_token_cache = None
 COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
+# Rol de solo lectura que se asume en la cuenta del cliente. Se configura desde
+# Terraform (client_reader_role_name) para poder cambiarlo sin tocar código.
+CLIENT_READER_ROLE   = os.environ.get("CLIENT_READER_ROLE", "infra-explorer-read-only")
 cognito_client       = boto3.client("cognito-idp")
 
 # ─── Router ──────────────────────────────────────────────────────────────────
@@ -97,7 +101,8 @@ def _handle_analyze(event):
         # La carpeta S3 usa account_id + region para sobreescribir siempre
         s3_prefix = f"{account_id}_{region}"
 
-        _save_status(s3_prefix, {"status": "processing", "region": region})
+        _save_status(s3_prefix, {"status": "processing", "region": region,
+                                "started_at": _now_iso()})
 
         lambda_client.invoke(
             FunctionName=FUNCTION_NAME,
@@ -132,12 +137,19 @@ def _run_analysis(params):
     region       = params["region"]
     user_email   = params.get("user_email", "")
 
+    started     = time.time()
+    started_iso = _now_iso()
+
     def step(label):
-        _save_status(s3_prefix, {"status": "processing", "region": region, "step": label})
+        # started_at viaja en cada escritura porque _save_status reemplaza el
+        # objeto completo. El frontend lo usa para el cronómetro.
+        _save_status(s3_prefix, {"status": "processing", "region": region, "step": label,
+                                 "started_at": started_iso,
+                                 "elapsed_seconds": round(time.time() - started)})
 
     try:
         step("🔐 Conectando con la cuenta AWS...")
-        role_arn     = f"arn:aws:iam::{account_id}:role/infra-explorer-read-only"
+        role_arn     = f"arn:aws:iam::{account_id}:role/{CLIENT_READER_ROLE}"
         session      = SessionManager(region_name=region, role_arn=role_arn)
         orchestrator = InfraOrchestrator(session=session)
 
@@ -191,6 +203,8 @@ def _run_analysis(params):
             "changes":       changes,
             "diagram":       diagram,
             "timestamp":     _now_iso(),
+            "started_at":    started_iso,
+            "duration_seconds": round(time.time() - started),
         })
 
         _save_history({
@@ -264,7 +278,7 @@ def _run_multi_analysis(params):
             aid = acc["account_id"]
             step(f"🔍 Extrayendo {acc['account_name']} ({aid})...")
             try:
-                role_arn = f"arn:aws:iam::{aid}:role/infra-explorer-read-only"
+                role_arn = f"arn:aws:iam::{aid}:role/{CLIENT_READER_ROLE}"
                 session  = SessionManager(region_name=region, role_arn=role_arn)
                 infra    = InfraOrchestrator(session=session).collect()
                 collected.append({**acc, "infra": infra, "error": None})
@@ -454,19 +468,30 @@ def _handle_history(event):
         # Agrupar por account_id + region
         groups = {}
         for item in items:
-            key = f"{item['account_id']}_{item['region']}"
+            # Esta tabla guarda también la auditoría de usuarios (analysis_id con
+            # prefijo USER_ACTION#), que no tiene cuenta ni región. Su sitio es el
+            # registro de actividad de la pantalla de Usuarios, no el historial.
+            if str(item.get("analysis_id", "")).startswith("USER_ACTION#"):
+                continue
+
+            account_id = item.get("account_id")
+            region     = item.get("region")
+            if not account_id or not region:
+                continue
+
+            key = f"{account_id}_{region}"
             if key not in groups:
                 groups[key] = {
-                    "account_id":   item["account_id"],
-                    "account_name": item.get("account_name", item["account_id"]),
+                    "account_id":   account_id,
+                    "account_name": item.get("account_name", account_id),
                     "group_name":   item.get("group_name", ""),
                     "color":        item.get("color", "#0166ff"),
-                    "region":       item["region"],
+                    "region":       region,
                     "s3_prefix":    item.get("s3_prefix", key),
                     "analyses":     [],
                 }
             groups[key]["analyses"].append({
-                "analysis_id": item["analysis_id"],
+                "analysis_id": item.get("analysis_id", ""),
                 "timestamp":   item.get("timestamp", ""),
                 "user_email":  item.get("user_email", ""),
                 "status":      item.get("status", ""),
@@ -540,6 +565,18 @@ def _handle_accounts_create(event):
         if not account_id.isdigit() or len(account_id) != 12:
             return _response(400, {"error": "account_id debe ser un número de 12 dígitos"})
 
+        # Una cuenta AWS pertenece a un solo cliente. Sin esta comprobación, el
+        # put_item sobreescribía en silencio el registro existente (si era el
+        # mismo cliente) o creaba un duplicado en otro cliente.
+        existing = _find_account(account_id)
+        if existing:
+            donde = existing.get("group_name") or "otro cliente"
+            return _response(409, {
+                "error": f"La cuenta {account_id} ya está registrada en «{donde}» "
+                         f"como «{existing.get('account_name', '')}». "
+                         f"Si quieres cambiar sus datos, edítala en lugar de volver a crearla."
+            })
+
         dynamodb.Table(ACCOUNTS_TABLE).put_item(Item={
             "group_id":       group_id,
             "group_name":     group_name,
@@ -601,19 +638,36 @@ def _handle_accounts_delete(event):
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
-def _get_account_info(account_id):
+def _find_account(account_id):
+    """Busca una cuenta registrada en cualquier cliente. None si no existe.
+
+    Pagina el scan: con filtro, DynamoDB puede devolver una primera página vacía
+    aunque el elemento exista más adelante.
+    """
     try:
-        table    = dynamodb.Table(ACCOUNTS_TABLE)
-        response = table.scan(FilterExpression=Attr("account_id").eq(account_id))
-        items    = response.get("Items", [])
-        if items:
-            return (
-                items[0].get("account_name", account_id),
-                items[0].get("group_name", ""),
-                items[0].get("color", "#0166ff"),
-            )
+        table  = dynamodb.Table(ACCOUNTS_TABLE)
+        kwargs = {"FilterExpression": Attr("account_id").eq(account_id)}
+        while True:
+            response = table.scan(**kwargs)
+            for item in response.get("Items", []):
+                # Los registros PROFILE comparten tabla pero no son cuentas
+                if item.get("account_id") != "PROFILE":
+                    return item
+            if "LastEvaluatedKey" not in response:
+                return None
+            kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
     except Exception:
-        pass
+        return None
+
+
+def _get_account_info(account_id):
+    item = _find_account(account_id)
+    if item:
+        return (
+            item.get("account_name", account_id),
+            item.get("group_name", ""),
+            item.get("color", "#0166ff"),
+        )
     return account_id, "", "#0166ff"
 
 

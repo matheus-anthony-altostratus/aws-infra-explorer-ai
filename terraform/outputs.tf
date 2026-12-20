@@ -25,3 +25,24 @@ output "dynamodb_accounts_table" {
 output "dynamodb_history_table" {
   value = aws_dynamodb_table.history.name
 }
+
+# Lo consume scripts/deploy.sh para generar frontend/config.js
+output "account_id" {
+  value = data.aws_caller_identity.current.account_id
+}
+
+output "frontend_url" {
+  value = var.frontend_url
+}
+
+output "aws_region" {
+  value = var.aws_region
+}
+
+output "client_reader_role_name" {
+  value = var.client_reader_role_name
+}
+
+output "bedrock_model_id" {
+  value = var.bedrock_model_id
+}

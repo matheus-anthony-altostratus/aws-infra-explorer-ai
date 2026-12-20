@@ -70,8 +70,12 @@ class InfraOrchestrator:
                 self.errors.append({"service": name, "error": str(e)})
                 results[name] = None if name == "IAM" else []
 
+        account_id, reader_role = self._identify_session()
+
         return InfrastructureData(
             region=self.region_name,
+            account_id=account_id,
+            reader_role=reader_role,
             vpcs=results["VPCs"],
             internet_gateways=results["Internet Gateways"],
             nat_gateways=results["NAT Gateways"],
@@ -94,6 +98,23 @@ class InfraOrchestrator:
             dynamodb_tables=results["DynamoDB Tables"],
             iam_summary=results["IAM"],
         )
+
+    def _identify_session(self) -> tuple:
+        """Cuenta y rol con los que se está leyendo, según STS.
+
+        Se consulta a STS en lugar de usar el account_id que indicó el usuario
+        para que el inventario refleje la cuenta realmente analizada.
+        """
+        try:
+            ident = self.session.get_client("sts").get_caller_identity()
+            arn   = ident.get("Arn", "")
+            role  = ""
+            if ":assumed-role/" in arn:
+                role = arn.split(":assumed-role/")[1].split("/")[0]
+            return ident.get("Account", ""), role
+        except Exception as e:
+            print(f"  Advertencia: no se pudo identificar la sesión: {e}")
+            return "", ""
 
     def export_to_json(self, infra: InfrastructureData, output_dir: str = "outputs") -> str:
         os.makedirs(output_dir, exist_ok=True)

@@ -1,9 +1,25 @@
 # Copia este fichero a terraform.tfvars y rellena los valores.
 # terraform.tfvars está en .gitignore: nunca se sube al repositorio.
+#
+# Los tres primeros valores salen de los outputs del stack persistent:
+#   cd terraform/persistent && terraform output
 
-outputs_bucket_name = "infra-explorer-outputs-sandbox"
-outputs_bucket_arn  = "arn:aws:s3:::infra-explorer-outputs-sandbox"
+outputs_bucket_name = "infra-explorer-outputs-<entorno>"
+outputs_bucket_arn  = "arn:aws:s3:::infra-explorer-outputs-<entorno>"
+frontend_url        = "https://<id>.cloudfront.net"
 
 # Vacío en local: el token real vive en Secrets Manager
-# (secreto infra-explorer/notion-token, lo lee la Lambda en tiempo de ejecución)
+# (secreto <project_name>/notion-token, lo lee la Lambda en tiempo de ejecución)
 notion_token = ""
+
+# Sufijo de los nombres de bucket. Los nombres de bucket en S3 son únicos a nivel
+# global, así que cada cuenta necesita un valor distinto.
+#   cuenta 590183851235 (sandbox original) -> "sandbox"
+#   cuenta 775200083508 (salto Altostratus) -> "cmc"
+# environment = "cmc"
+
+# Rol de lectura que la Lambda asume en las cuentas de cliente.
+# Por defecto "infra-explorer-read-only" (hay que pedir al cliente que lo cree).
+# En la cuenta de salto se puede usar el rol estándar de la organización, que ya
+# confía en esa cuenta y evita pedir nada a los clientes.
+# client_reader_role_name = "cct_role_read_only"

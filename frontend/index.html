@@ -774,7 +774,7 @@
 
                         <div style="background:rgba(1,102,255,0.08); border:1px solid rgba(1,102,255,0.2); border-radius:8px; padding:12px 14px; margin-bottom:20px;">
                             <p style="font-size:12px; color:#60a5fa; margin:0; line-height:1.6;">
-                                🔐 Se asumirá el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code> en la cuenta indicada mediante STS AssumeRole. Credenciales temporales de 1 hora.
+                                🔐 Se asumirá el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">cct_role_read_only</code> en la cuenta indicada mediante STS AssumeRole. Credenciales temporales de 1 hora.
                                 <a onclick="navigate('guide')" style="color:#93c5fd; cursor:pointer; text-decoration:underline;">Ver guía de configuración →</a>
                             </p>
                         </div>
@@ -887,7 +887,7 @@
 
                         <div style="background:rgba(1,102,255,0.08); border:1px solid rgba(1,102,255,0.2); border-radius:8px; padding:12px 14px; margin-bottom:20px;">
                             <p style="font-size:12px; color:#60a5fa; margin:0; line-height:1.6;">
-                                🔗 Cada cuenta se analiza con el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">infra-explorer-read-only</code>. Las conexiones se detectan cruzando los recursos y se explican con IA.
+                                🔗 Cada cuenta se analiza con el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">cct_role_read_only</code>. Las conexiones se detectan cruzando los recursos y se explican con IA.
                             </p>
                         </div>
 
@@ -1262,30 +1262,70 @@
 
                 <div style="margin-bottom:24px;">
                     <h1 style="font-size:24px; font-weight:700; margin:0 0 6px;">Guía de Configuración</h1>
-                    <p style="color:var(--text-secondary); font-size:14px; margin:0;">Pasos para preparar una cuenta AWS antes de ejecutar el análisis.</p>
+                    <p style="color:var(--text-secondary); font-size:14px; margin:0;">Qué necesita una cuenta AWS para poder analizarla.</p>
                 </div>
 
                 <div style="max-width:720px; display:flex; flex-direction:column; gap:16px;">
 
-                    <!-- Paso 1 -->
+                    <!-- Resumen -->
+                    <div class="card" style="border-color:rgba(16,185,129,0.3);">
+                        <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
+                            <div style="width:28px; height:28px; border-radius:50%; background:rgba(16,185,129,0.2); border:1px solid rgba(16,185,129,0.4); display:flex; align-items:center; justify-content:center; font-size:14px; flex-shrink:0;">✓</div>
+                            <h3 style="font-size:15px; font-weight:600; margin:0; color:#34d399;">No hay que pedirle nada al cliente</h3>
+                        </div>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:0; line-height:1.7;">
+                            El análisis entra en la cuenta asumiendo el rol
+                            <code data-cfg="readerRole" style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#34d399;">cct_role_read_only</code>,
+                            que ya viene provisionado en las cuentas de nuestra cartera y confía en la cuenta de salto.
+                            Basta con <strong style="color:var(--text-primary);">registrar la cuenta en Cuentas</strong> y lanzar el análisis.
+                        </p>
+                    </div>
+
+                    <!-- Qué necesita el rol -->
                     <div class="card">
                         <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
                             <div class="step-badge">1</div>
-                            <h3 style="font-size:15px; font-weight:600; margin:0;">Crear el rol IAM</h3>
+                            <h3 style="font-size:15px; font-weight:600; margin:0;">Qué tiene que cumplir el rol</h3>
                         </div>
-                        <ol style="color:var(--text-secondary); font-size:13px; line-height:1.8; margin:0; padding-left:20px;">
-                            <li>Ingresa a la consola de AWS → <strong style="color:var(--text-primary);">IAM</strong> → <strong style="color:var(--text-primary);">Roles</strong> → <strong style="color:var(--text-primary);">Create role</strong></li>
-                            <li>En "Trusted entity type" selecciona <strong style="color:var(--text-primary);">Custom trust policy</strong></li>
-                            <li>Pega la Trust Policy del Paso 2 y haz clic en <strong style="color:var(--text-primary);">Next</strong></li>
-                        </ol>
+                        <ul style="color:var(--text-secondary); font-size:13px; line-height:1.8; margin:0; padding-left:20px;">
+                            <li>Confiar en la cuenta de salto: <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#7dd3fc;">arn:aws:iam::775200083508:root</code></li>
+                            <li>Tener permisos de lectura: <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#7dd3fc;">ReadOnlyAccess</code> o equivalente</li>
+                        </ul>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:12px 0 0; line-height:1.7;">
+                            El aprovisionamiento estándar de cuentas ya incluye ambas cosas, junto con
+                            <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#7dd3fc;">SecurityAudit</code>.
+                        </p>
                     </div>
 
-                    <!-- Paso 2 -->
+                    <!-- Comprobar -->
                     <div class="card">
                         <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
                             <div class="step-badge">2</div>
-                            <h3 style="font-size:15px; font-weight:600; margin:0;">Trust Policy — copiar y pegar</h3>
+                            <h3 style="font-size:15px; font-weight:600; margin:0;">Comprobar una cuenta concreta</h3>
                         </div>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:0 0 10px;">Desde un terminal con el perfil de esa cuenta:</p>
+                        <div class="code-block" style="position:relative; padding:12px 16px;">
+                            <button class="copy-btn" onclick="copyText('aws iam get-role --role-name ' + ((window.APP_CONFIG||{}).readerRoleName || 'cct_role_read_only'), this)">📋 Copiar</button>
+                            <code style="font-size:13px; color:#7dd3fc;">aws iam get-role --role-name <span data-cfg="readerRole">cct_role_read_only</span></code>
+                        </div>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:12px 0 0; line-height:1.7;">
+                            Si responde, la cuenta está lista. Si da
+                            <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#f472b6;">NoSuchEntity</code>,
+                            esa cuenta está fuera del aprovisionamiento estándar.
+                        </p>
+                    </div>
+
+                    <!-- Caso excepcional -->
+                    <div class="card">
+                        <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
+                            <div class="step-badge">3</div>
+                            <h3 style="font-size:15px; font-weight:600; margin:0;">Si el rol no existe en esa cuenta</h3>
+                        </div>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:0 0 12px; line-height:1.7;">
+                            Lo correcto es <strong style="color:var(--text-primary);">pedir que se provisione</strong> siguiendo el estándar,
+                            no crearlo a mano. Si aun así hay que crearlo de forma puntual, esta es la trust policy
+                            que necesita (tipo <strong style="color:var(--text-primary);">Custom trust policy</strong> al crear el rol en IAM):
+                        </p>
                         <div class="code-block" style="position:relative;">
                             <button class="copy-btn" onclick="copyTrustPolicy(this)">📋 Copiar</button>
 <pre id="trust-policy-json">{
@@ -1301,44 +1341,19 @@
     ]
 }</pre>
                         </div>
+                        <p style="color:var(--text-secondary); font-size:13px; margin:12px 0 0; line-height:1.7;">
+                            Con <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#7dd3fc;">ReadOnlyAccess</code> adjunta
+                            y el nombre exacto del rol que aparece arriba.
+                        </p>
                     </div>
 
-                    <!-- Paso 3 -->
-                    <div class="card">
-                        <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
-                            <div class="step-badge">3</div>
-                            <h3 style="font-size:15px; font-weight:600; margin:0;">Asignar permisos</h3>
-                        </div>
-                        <ol style="color:var(--text-secondary); font-size:13px; line-height:1.8; margin:0; padding-left:20px;">
-                            <li>En la búsqueda de políticas escribe <code style="background:#060d1a; padding:1px 6px; border-radius:3px; color:#7dd3fc;">ReadOnlyAccess</code></li>
-                            <li>Marca la casilla (es una AWS managed policy)</li>
-                            <li>Clic en <strong style="color:var(--text-primary);">Next</strong></li>
-                        </ol>
-                    </div>
-
-                    <!-- Paso 4 -->
-                    <div class="card">
-                        <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
-                            <div class="step-badge">4</div>
-                            <h3 style="font-size:15px; font-weight:600; margin:0;">Nombrar el rol</h3>
-                        </div>
-                        <p style="color:var(--text-secondary); font-size:13px; margin:0 0 10px;">En "Role name" escribe exactamente:</p>
-                        <div class="code-block" style="position:relative; padding:12px 16px;">
-                            <button class="copy-btn" onclick="copyText((window.APP_CONFIG||{}).readerRoleName || 'infra-explorer-read-only', this)">📋 Copiar</button>
-                            <code data-cfg="readerRole" style="font-size:15px; color:#34d399;">infra-explorer-read-only</code>
-                        </div>
-                        <p style="color:var(--text-secondary); font-size:13px; margin:12px 0 0;">Clic en <strong style="color:var(--text-primary);">Create role</strong></p>
-                    </div>
-
-                    <!-- Paso 5 -->
-                    <div class="card" style="border-color:rgba(16,185,129,0.3);">
-                        <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
-                            <div style="width:28px; height:28px; border-radius:50%; background:rgba(16,185,129,0.2); border:1px solid rgba(16,185,129,0.4); display:flex; align-items:center; justify-content:center; font-size:14px; flex-shrink:0;">✓</div>
-                            <h3 style="font-size:15px; font-weight:600; margin:0; color:#34d399;">Listo</h3>
-                        </div>
-                        <p style="color:var(--text-secondary); font-size:13px; margin:0; line-height:1.7;">
-                            Comparte el <strong style="color:var(--text-primary);">Account ID</strong> (número de 12 dígitos) con el ingeniero de Altostratus.
-                            Lo encuentras en la esquina superior derecha de la consola de AWS → menú de tu usuario.
+                    <!-- Análisis incompleto -->
+                    <div style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.3); border-radius:12px; padding:20px;">
+                        <h3 style="font-size:14px; font-weight:600; color:#fbbf24; margin:0 0 10px;">⚠️ Si el análisis sale incompleto</h3>
+                        <p style="font-size:13px; color:var(--text-secondary); margin:0; line-height:1.7;">
+                            Cuando algún servicio no se puede leer, el resultado muestra un aviso con la lista de lo que falló.
+                            Suele significar que el rol de esa cuenta tiene menos permisos de lo habitual.
+                            <strong style="color:var(--text-primary);">Revisa qué falta antes de entregar el informe a un cliente.</strong>
                         </p>
                     </div>
 

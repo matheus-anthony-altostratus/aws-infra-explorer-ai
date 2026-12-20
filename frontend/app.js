@@ -803,7 +803,11 @@ async function pollStatus(analysisId) {
             }
             if (data.step) _analysisStep = data.step;
 
-            if (data.status === "completed") { stopAnalysisTimer(); showResults(data); return; }
+            if (data.status === "completed") {
+                stopAnalysisTimer();
+                showResults(data, analysisId);
+                return;
+            }
             if (data.status === "error") throw new Error(data.error || "Error durante el análisis");
 
             if (analysisElapsedSeconds() > ANALYSIS_TIMEOUT_SECONDS) {
@@ -841,7 +845,7 @@ function renderExtractionWarnings(errors) {
         </div>`);
 }
 
-function showResults(data) {
+function showResults(data, analysisId) {
     document.getElementById("docContent").innerHTML = marked.parse(data.documentation);
     document.getElementById("sugContent").innerHTML = marked.parse(data.suggestions);
     renderExtractionWarnings(data.extraction_errors);
@@ -859,6 +863,21 @@ function showResults(data) {
         const label = fileLabels[filename] || filename;
         const isPrimary = filename.endsWith(".drawio");
         downloadLinks.innerHTML += `<a href="${url}" target="_blank" class="download-btn ${isPrimary ? "primary" : ""}">${label}</a>`;
+    }
+
+    // Publicar en Notion sin tener que pasar por el Historial: el momento natural
+    // para hacerlo es justo cuando acabas de ver el resultado.
+    const s3Prefix = analysisId || `${data.account_id}_${data.region}`;
+    if (data.account_id && s3Prefix) {
+        downloadLinks.innerHTML +=
+            `<button onclick="sendToNotion(event, '${s3Prefix}', '${data.account_id}')"
+                     style="display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500;
+                            background:rgba(99,102,241,0.12); border:1px solid rgba(99,102,241,0.3); color:#a5b4fc;
+                            padding:9px 16px; border-radius:8px; cursor:pointer; transition:all .15s;"
+                     onmouseover="this.style.background='rgba(99,102,241,0.22)'"
+                     onmouseout="this.style.background='rgba(99,102,241,0.12)'">
+                📝 Enviar a Notion
+            </button>`;
     }
     document.getElementById("resultRegion").textContent = data.region;
 
@@ -1744,13 +1763,23 @@ async function sendToNotion(ev, s3Prefix, accountId) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Error desconocido");
 
-        btn.innerHTML = "✅ Enviado";
         btn.style.background = "rgba(16,185,129,0.12)";
         btn.style.borderColor = "rgba(16,185,129,0.3)";
         btn.style.color = "#34d399";
+        btn.disabled = false;
 
+        // No se abre la pestaña automáticamente: interrumpe, y si la sesión de
+        // Notion no está activa en ese navegador solo enseña una pantalla de
+        // login. El botón pasa a ser el enlace y lo abre quien quiera.
         if (data.url) {
-            setTimeout(() => window.open(data.url, "_blank"), 500);
+            btn.innerHTML = "✅ Enviado · Abrir ↗";
+            btn.title     = "Abrir la página en Notion";
+            btn.onclick   = (e) => {
+                e.stopPropagation();
+                window.open(data.url, "_blank", "noopener");
+            };
+        } else {
+            btn.innerHTML = "✅ Enviado";
         }
     } catch (err) {
         btn.disabled  = false;
@@ -2084,17 +2113,25 @@ async function loadDashboard() {
 }
 
 function renderDashboard(data) {
+    _dashboardData = data;
     document.getElementById("dm-clients").textContent = data.total_clients ?? "—";
     document.getElementById("dm-accounts").textContent = data.total_accounts ?? "—";
     document.getElementById("dm-alerts").textContent = data.total_alerts ?? 0;
     document.getElementById("dm-score").textContent = data.avg_score != null ? data.avg_score : "—";
 
     const container = document.getElementById("dashboard-table");
-    const clients = data.clients || [];
-    if (!clients.length) {
+    const todas = data.clients || [];
+    if (!todas.length) {
         container.innerHTML = `<p style="color:var(--text-secondary); font-size:14px;">Sin cuentas registradas. Ve a Cuentas para añadir la primera.</p>`;
         return;
     }
+
+    // Las cuentas sin analizar no tienen estado que enseñar. Con más de cien
+    // registradas enterraban a las que sí importan, así que se muestran aparte.
+    // Las analizadas van de peor a mejor puntuación: lo urgente, primero.
+    const analizadas = todas.filter(c => c.score != null).sort((a, b) => a.score - b.score);
+    const pendientes = todas.filter(c => c.score == null);
+    const clients = (_dashboardVerTodas || !analizadas.length) ? todas : analizadas;
 
     const thStyle = `padding:10px 16px; text-align:left; font-size:11px; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.05em; border-bottom:1px solid var(--border);`;
     const rows = clients.map(c => {
@@ -2123,6 +2160,24 @@ function renderDashboard(data) {
         </tr>`;
     }).join("");
 
+    let pie = "";
+    if (pendientes.length && analizadas.length) {
+        pie = _dashboardVerTodas
+            ? `<div style="padding:14px 16px; border-top:1px solid var(--border); text-align:center;">
+                   <a onclick="toggleDashboardPendientes()" style="color:#60a5fa; cursor:pointer; font-size:13px;">
+                       Ocultar las ${pendientes.length} cuentas sin analizar
+                   </a>
+               </div>`
+            : `<div style="padding:14px 16px; border-top:1px solid var(--border); text-align:center;">
+                   <span style="color:var(--text-secondary); font-size:13px;">
+                       ${pendientes.length} cuentas registradas todavía sin analizar
+                   </span>
+                   <a onclick="toggleDashboardPendientes()" style="color:#60a5fa; cursor:pointer; font-size:13px; margin-left:8px;">
+                       Ver todas
+                   </a>
+               </div>`;
+    }
+
     container.innerHTML = `
         <table style="width:100%; border-collapse:collapse;">
             <thead><tr>
@@ -2134,7 +2189,15 @@ function renderDashboard(data) {
                 <th style="${thStyle}">Último análisis</th>
             </tr></thead>
             <tbody>${rows}</tbody>
-        </table>`;
+        </table>${pie}`;
+}
+
+let _dashboardVerTodas = false;
+let _dashboardData = null;
+
+function toggleDashboardPendientes() {
+    _dashboardVerTodas = !_dashboardVerTodas;
+    if (_dashboardData) renderDashboard(_dashboardData);
 }
 
 // ─── Dashboard Tabs & Alerts ────────────────────────────────────────────────

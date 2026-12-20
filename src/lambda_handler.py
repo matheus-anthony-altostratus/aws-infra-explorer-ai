@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import time
 import uuid
 import boto3
@@ -25,6 +26,14 @@ COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
 # Rol de solo lectura que se asume en la cuenta del cliente. Se configura desde
 # Terraform (client_reader_role_name) para poder cambiarlo sin tocar código.
 CLIENT_READER_ROLE   = os.environ.get("CLIENT_READER_ROLE", "infra-explorer-read-only")
+# Región donde se invoca Bedrock. NO es la región que se analiza: el modelo vive
+# donde está desplegada la herramienta. Mezclarlas rompía el análisis de cuentas
+# fuera de Europa, porque el perfil de inferencia "eu.*" solo existe en la UE.
+BEDROCK_REGION = (
+    os.environ.get("BEDROCK_REGION")
+    or os.environ.get("AWS_REGION")
+    or "eu-west-1"
+)
 cognito_client       = boto3.client("cognito-idp")
 
 # ─── Router ──────────────────────────────────────────────────────────────────
@@ -163,7 +172,7 @@ def _run_analysis(params):
 
         step("📝 Generando documentación técnica con IA...")
         prompts_dir  = os.path.join(os.path.dirname(__file__), "prompts")
-        bedrock      = BedrockGenerator(region_name=region, prompts_dir=prompts_dir)
+        bedrock      = BedrockGenerator(region_name=BEDROCK_REGION, prompts_dir=prompts_dir)
         report       = bedrock.generate_report(infra)
         report_paths = bedrock.export_report(report, region, output_dir="/tmp")
 
@@ -421,7 +430,7 @@ def _multi_narrative(region, collected, connections):
     )
     try:
         prompts_dir = os.path.join(os.path.dirname(__file__), "prompts")
-        return BedrockGenerator(region_name=region, prompts_dir=prompts_dir)._invoke(prompt)
+        return BedrockGenerator(region_name=BEDROCK_REGION, prompts_dir=prompts_dir)._invoke(prompt)
     except Exception as e:
         return f"No se pudo generar la explicación con IA: {e}"
 
@@ -1176,7 +1185,11 @@ def _calculate_health_score(infra):
     score = 100
     minor_total = 0
     for alert in alerts:
-        key = (alert["type"], alert["msg"])
+        # Se normalizan los números del mensaje para que "puerto 443 abierto" y
+        # "puerto 8080 abierto" cuenten como UN tipo de problema y no como dos.
+        # Sin esto, una cuenta con diez puertos abiertos agotaba los 100 puntos
+        # solo con eso y el score daba 0 sin poder distinguir unas cuentas de otras.
+        key = (alert["type"], re.sub(r"-?\d+", "N", alert["msg"]))
         if key in seen:
             continue
         seen.add(key)

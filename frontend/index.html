@@ -848,56 +848,42 @@
                 </div>
 
                 <!-- Formulario -->
-                <div id="multi-form-section" style="max-width:560px;">
+                <div id="multi-form-section" style="max-width:980px;">
                     <div class="card card-accent" style="margin-bottom:16px;">
 
                         <div id="multi-error-box" style="display:none; background:rgba(242,14,112,0.1); border:1px solid rgba(242,14,112,0.3); color:#f472b6; padding:12px 16px; border-radius:8px; font-size:13px; margin-bottom:20px;"></div>
 
                         <div style="margin-bottom:16px;">
                             <label style="display:block; font-size:13px; font-weight:500; color:var(--text-secondary); margin-bottom:6px;">Cliente</label>
-                            <select id="multi-group" class="input-field" onchange="onMultiGroupChange()">
+                            <select id="multi-group" class="input-field" style="max-width:360px;" onchange="onMultiGroupChange()">
                                 <option value="">— Selecciona un cliente —</option>
                             </select>
                         </div>
 
-                        <div style="margin-bottom:16px;">
-                            <label style="display:block; font-size:13px; font-weight:500; color:var(--text-secondary); margin-bottom:6px;">Cuentas a comparar (mínimo 2)</label>
+                        <div style="margin-bottom:14px;">
+                            <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:8px;">
+                                <label style="font-size:13px; font-weight:500; color:var(--text-secondary);">Cuentas y regiones a comparar (mínimo 2 objetivos)</label>
+                                <span id="multi-counter" style="font-size:12px; color:var(--text-secondary); white-space:nowrap;"></span>
+                            </div>
                             <div id="multi-accounts">
                                 <p style="font-size:13px; color:var(--text-secondary); margin:0;">Selecciona un cliente para ver sus cuentas.</p>
                             </div>
                         </div>
 
-                        <div style="margin-bottom:20px;">
-                            <label style="display:block; font-size:13px; font-weight:500; color:var(--text-secondary); margin-bottom:6px;">Región</label>
-                            <select id="multi-region" class="input-field">
-                                <option value="eu-south-2">EU South 2 — España</option>
-                                <option value="eu-west-1">EU West 1 — Ireland</option>
-                                <option value="eu-west-2">EU West 2 — London</option>
-                                <option value="eu-west-3">EU West 3 — Paris</option>
-                                <option value="eu-central-1">EU Central 1 — Frankfurt</option>
-                                <option value="us-east-1">US East 1 — N. Virginia</option>
-                                <option value="us-east-2">US East 2 — Ohio</option>
-                                <option value="us-west-1">US West 1 — N. California</option>
-                                <option value="us-west-2">US West 2 — Oregon</option>
-                                <option value="sa-east-1">SA East 1 — São Paulo</option>
-                                <option value="ap-southeast-1">AP Southeast 1 — Singapore</option>
-                                <option value="ap-northeast-1">AP Northeast 1 — Tokyo</option>
-                            </select>
-                        </div>
-
-                        <div style="background:rgba(1,102,255,0.08); border:1px solid rgba(1,102,255,0.2); border-radius:8px; padding:12px 14px; margin-bottom:20px;">
-                            <p style="font-size:12px; color:#60a5fa; margin:0; line-height:1.6;">
-                                🔗 Cada cuenta se analiza con el rol <code data-cfg="readerRole" style="background:rgba(1,102,255,0.2); padding:1px 5px; border-radius:3px;">cct_role_read_only</code>. Las conexiones se detectan cruzando los recursos y se explican con IA.
+                        <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+                            <button id="multi-submitBtn" onclick="analyzeMulti()" class="btn-primary" style="width:auto; min-width:235px; flex:0 0 auto;">
+                                <span id="multi-btnText">🔗 Analizar conexiones</span>
+                                <span id="multi-btnLoading" style="display:none; align-items:center; gap:8px;">
+                                    <svg class="animate-spin" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="display:inline;"><path d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" stroke-opacity=".25"/><path d="M21 12a9 9 0 00-9-9" stroke="currentColor"/></svg>
+                                    <span id="multi-step-label">Iniciando análisis...</span>
+                                </span>
+                            </button>
+                            <p style="font-size:12px; color:var(--text-secondary); margin:0; flex:1 1 320px; line-height:1.55;">
+                                Cada cuenta se lee en la región que le marques con el rol
+                                <code data-cfg="readerRole" style="background:rgba(1,102,255,0.14); color:#60a5fa; padding:1px 5px; border-radius:3px;">cct_role_read_only</code>.
+                                Con <strong style="color:#60a5fa;">＋</strong> añades otra región a la misma cuenta.
                             </p>
                         </div>
-
-                        <button id="multi-submitBtn" onclick="analyzeMulti()" class="btn-primary">
-                            <span id="multi-btnText">🔗 Analizar conexiones</span>
-                            <span id="multi-btnLoading" style="display:none; align-items:center; gap:8px;">
-                                <svg class="animate-spin" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="display:inline;"><path d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" stroke-opacity=".25"/><path d="M21 12a9 9 0 00-9-9" stroke="currentColor"/></svg>
-                                <span id="multi-step-label">Iniciando análisis...</span>
-                            </span>
-                        </button>
                     </div>
                 </div>
 
@@ -907,8 +893,18 @@
                         <span style="font-size:20px;">✅</span>
                         <div>
                             <p style="font-size:14px; font-weight:600; color:#34d399; margin:0;">Análisis de conexiones completado</p>
-                            <p style="font-size:13px; color:var(--text-secondary); margin:2px 0 0;">Región: <span id="multi-resultRegion" style="color:var(--text-primary);"></span></p>
+                            <p style="font-size:13px; color:var(--text-secondary); margin:2px 0 0;">Regiones: <span id="multi-resultRegion" style="color:var(--text-primary);"></span><span id="multi-resultDuration"></span></p>
                         </div>
+                        <div id="multi-actions" style="margin-left:auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap;"></div>
+                    </div>
+
+                    <!-- Respuesta corta: lo primero que se lee -->
+                    <div id="multi-resumen-box" class="card" style="display:none; margin-bottom:20px; border-left:3px solid #0166ff;">
+                        <h3 style="font-size:14px; font-weight:600; margin:0 0 10px; display:flex; align-items:center; gap:7px;">
+                            🧭 En resumen
+                            <span style="font-size:10px; font-weight:500; color:var(--text-secondary); background:rgba(148,163,184,0.1); border:1px solid var(--border); padding:1px 7px; border-radius:8px;">cómo se conectan</span>
+                        </h3>
+                        <p id="multi-resumen" style="font-size:15px; line-height:1.7; color:var(--text-primary); margin:0;"></p>
                     </div>
 
                     <div class="card" style="margin-bottom:20px;">

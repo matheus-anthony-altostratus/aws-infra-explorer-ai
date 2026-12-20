@@ -1102,29 +1102,155 @@ async function populateMultiGroups() {
     const groups = _accountsData || [];
     sel.innerHTML = `<option value="">— Selecciona un cliente —</option>` +
         groups.map(g => `<option value="${g.group_id}">${g.group_name}</option>`).join("");
-    document.getElementById("multi-accounts").innerHTML =
-        `<p style="font-size:13px; color:var(--text-secondary); margin:0;">Selecciona un cliente para ver sus cuentas.</p>`;
+    // Se limpia la selección anterior: al volver a la pantalla, el contador y los
+    // objetivos tienen que empezar de cero, no arrastrar los del cliente previo.
+    sel.value      = "";
+    _multiAccounts = [];
+    _multiTargets  = [];
+    renderMultiAccounts();
+}
+
+// La unidad de análisis es el objetivo = cuenta + región. Una misma cuenta puede
+// aparecer varias veces con regiones distintas: en entornos grandes es habitual
+// tener producción en una región y respaldo en otra, conectadas entre sí.
+const AWS_REGIONS = [
+    ["eu-south-2",     "España"],
+    ["eu-west-1",      "Ireland"],
+    ["eu-west-2",      "London"],
+    ["eu-west-3",      "Paris"],
+    ["eu-central-1",   "Frankfurt"],
+    ["eu-north-1",     "Stockholm"],
+    ["us-east-1",      "N. Virginia"],
+    ["us-east-2",      "Ohio"],
+    ["us-west-1",      "N. California"],
+    ["us-west-2",      "Oregon"],
+    ["sa-east-1",      "São Paulo"],
+    ["ca-central-1",   "Canada"],
+    ["ap-southeast-1", "Singapore"],
+    ["ap-southeast-2", "Sydney"],
+    ["ap-northeast-1", "Tokyo"],
+    ["ap-south-1",     "Mumbai"],
+    ["me-south-1",     "Bahrain"],
+    ["af-south-1",     "Cape Town"],
+];
+
+let _multiAccounts = [];   // cuentas del cliente seleccionado
+let _multiTargets  = [];   // [{account_id, region}] objetivos elegidos
+
+function regionOptions(selected) {
+    const lista = AWS_REGIONS.some(([c]) => c === selected) || !selected
+        ? AWS_REGIONS
+        : [[selected, "configurada en Cuentas"], ...AWS_REGIONS];
+    return lista.map(([code, label]) =>
+        `<option value="${code}" ${code === selected ? "selected" : ""}>${code} — ${label}</option>`
+    ).join("");
 }
 
 function onMultiGroupChange() {
     const gid   = document.getElementById("multi-group").value;
-    const cont  = document.getElementById("multi-accounts");
     const group = (_accountsData || []).find(g => g.group_id === gid);
-    if (!group) {
+    _multiAccounts = group ? (group.accounts || []) : [];
+    _multiTargets  = [];
+    renderMultiAccounts();
+}
+
+function renderMultiAccounts() {
+    const cont = document.getElementById("multi-accounts");
+    if (!cont) return;
+
+    if (!_multiAccounts.length) {
         cont.innerHTML = `<p style="font-size:13px; color:var(--text-secondary); margin:0;">Selecciona un cliente para ver sus cuentas.</p>`;
+        updateMultiCounter();
         return;
     }
-    if (!group.accounts.length) {
-        cont.innerHTML = `<p style="font-size:13px; color:var(--text-secondary); margin:0;">Este cliente no tiene cuentas registradas.</p>`;
-        return;
+
+    const celdas = _multiAccounts.map(a => {
+        const filas   = _multiTargets.filter(t => t.account_id === a.account_id);
+        const marcada = filas.length > 0;
+
+        // Las regiones van en horizontal y con ajuste de línea: apiladas una por
+        // fila, un cliente con 9 cuentas convertía la pantalla en un scroll largo.
+        const regiones = filas.map(t => `
+            <span style="display:inline-flex; align-items:center; background:rgba(1,102,255,0.1); border:1px solid rgba(1,102,255,0.28); border-radius:6px; padding:0 2px 0 4px;">
+                <select style="background:var(--bg-card); color:#60a5fa; border:none; font-size:11px; padding:3px 2px; cursor:pointer; outline:none; max-width:168px;"
+                        onchange="changeMultiRegion('${a.account_id}','${t.region}',this)">
+                    ${regionOptions(t.region)}
+                </select>
+                ${filas.length > 1 ? `<button type="button" title="Quitar esta región"
+                    onclick="removeMultiTarget('${a.account_id}','${t.region}')"
+                    style="background:none; border:none; color:#f472b6; cursor:pointer; padding:0 4px; font-size:11px; line-height:1;">✕</button>` : ""}
+            </span>`).join("");
+
+        const anadir = marcada ? `
+            <button type="button" onclick="addMultiRegion('${a.account_id}')" title="Añadir otra región a esta cuenta"
+                style="background:none; border:1px dashed var(--border); color:#60a5fa; border-radius:6px; cursor:pointer; padding:2px 9px; font-size:12px; line-height:1.5;">＋</button>` : "";
+
+        return `<div style="padding:7px 11px; border:1px solid ${marcada ? "rgba(1,102,255,0.35)" : "var(--border)"}; border-radius:8px; background:${marcada ? "rgba(1,102,255,0.04)" : "transparent"};">
+            <label style="display:flex; align-items:center; gap:9px; cursor:pointer;">
+                <input type="checkbox" ${marcada ? "checked" : ""}
+                       onchange="toggleMultiAccount('${a.account_id}', this.checked)">
+                <span style="font-size:13px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${a.account_name}</span>
+                <span style="font-size:11px; color:var(--text-secondary); font-family:monospace; margin-left:auto;">${a.account_id}</span>
+            </label>
+            ${marcada ? `<div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; padding-left:22px;">${regiones}${anadir}</div>` : ""}
+        </div>`;
+    }).join("");
+
+    cont.innerHTML = `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:8px;">${celdas}</div>`;
+    updateMultiCounter();
+}
+
+function updateMultiCounter() {
+    const el = document.getElementById("multi-counter");
+    if (!el) return;
+    const n        = _multiTargets.length;
+    const regiones = new Set(_multiTargets.map(t => t.region)).size;
+    el.textContent = n < 2
+        ? `${n} objetivo${n === 1 ? "" : "s"} seleccionado${n === 1 ? "" : "s"} · hacen falta 2 como mínimo`
+        : `${n} objetivos en ${regiones} ${regiones === 1 ? "región" : "regiones"}`;
+    el.style.color = n < 2 ? "var(--text-secondary)" : "#34d399";
+}
+
+function toggleMultiAccount(accountId, checked) {
+    if (checked) {
+        const cuenta = _multiAccounts.find(a => a.account_id === accountId);
+        _multiTargets.push({
+            account_id: accountId,
+            region:     cuenta?.default_region || AWS_REGIONS[0][0],
+        });
+    } else {
+        _multiTargets = _multiTargets.filter(t => t.account_id !== accountId);
     }
-    cont.innerHTML = group.accounts.map(a => `
-        <label style="display:flex; align-items:center; gap:10px; padding:9px 12px; border:1px solid var(--border); border-radius:8px; margin-bottom:8px; cursor:pointer;">
-            <input type="checkbox" class="multi-acc-cb" value="${a.account_id}">
-            <span style="font-size:13px; color:var(--text-primary);">${a.account_name}</span>
-            <span style="font-size:12px; color:var(--text-secondary); font-family:monospace; margin-left:auto;">${a.account_id}</span>
-        </label>`).join("");
-    if (group.accounts[0]) document.getElementById("multi-region").value = group.accounts[0].default_region;
+    renderMultiAccounts();
+}
+
+function addMultiRegion(accountId) {
+    const usadas = _multiTargets.filter(t => t.account_id === accountId).map(t => t.region);
+    const libre  = AWS_REGIONS.map(([c]) => c).find(c => !usadas.includes(c));
+    if (!libre) return;
+    _multiTargets.push({ account_id: accountId, region: libre });
+    renderMultiAccounts();
+}
+
+function removeMultiTarget(accountId, region) {
+    _multiTargets = _multiTargets.filter(
+        t => !(t.account_id === accountId && t.region === region)
+    );
+    renderMultiAccounts();
+}
+
+function changeMultiRegion(accountId, oldRegion, selectEl) {
+    const nueva = selectEl.value;
+    // Elegir una región que ya está puesta para esa cuenta dejaría dos filas
+    // idénticas: se revierte en vez de crear un objetivo duplicado.
+    const yaEsta = _multiTargets.some(
+        t => t.account_id === accountId && t.region === nueva && t.region !== oldRegion
+    );
+    if (yaEsta) { renderMultiAccounts(); return; }
+
+    const fila = _multiTargets.find(t => t.account_id === accountId && t.region === oldRegion);
+    if (fila) fila.region = nueva;
+    renderMultiAccounts();
 }
 
 async function analyzeMulti() {
@@ -1132,20 +1258,27 @@ async function analyzeMulti() {
     errorBox.style.display = "none";
     if (!isTokenValid()) { clearTokens(); showAuthScreen("login"); return; }
 
-    const ids    = Array.from(document.querySelectorAll(".multi-acc-cb:checked")).map(cb => cb.value);
-    const region = document.getElementById("multi-region").value;
-    if (ids.length < 2) {
-        errorBox.textContent = "Selecciona al menos 2 cuentas del mismo cliente.";
+    if (_multiTargets.length < 2) {
+        errorBox.textContent = "Selecciona al menos 2 objetivos. Pueden ser dos cuentas, "
+            + "o la misma cuenta en dos regiones distintas.";
         errorBox.style.display = "block";
         return;
     }
+
+    const targets = _multiTargets.map(t => ({ account_id: t.account_id, region: t.region }));
 
     setMultiLoading(true);
     try {
         const res = await fetch(`${API_URL}/analyze`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${getToken()}` },
-            body: JSON.stringify({ account_ids: ids, region, user_email: getUserEmail() }),
+            body: JSON.stringify({
+                // account_ids va por compatibilidad: el backend prioriza targets.
+                account_ids: [...new Set(targets.map(t => t.account_id))],
+                targets,
+                region: targets[0].region,
+                user_email: getUserEmail(),
+            }),
         });
         if (res.status === 401) { clearTokens(); showAuthScreen("login"); return; }
         const data = await res.json();
@@ -1159,20 +1292,53 @@ async function analyzeMulti() {
 }
 
 async function pollMultiStatus(analysisId) {
+    // El status.json no lleva su propio id, así que se guarda aquí para que los
+    // botones de descarga y de Notion sepan a qué análisis apuntan.
+    _multiId        = analysisId;
     const errorBox  = document.getElementById("multi-error-box");
     const stepLabel = document.getElementById("multi-step-label");
+
+    // Mismo cronómetro que el Analizador: el paso y el tiempo transcurrido en
+    // la misma etiqueta. Un análisis de varias cuentas es largo y sin reloj no
+    // se sabe si avanza o se quedó colgado.
+    startAnalysisTimer(stepLabel);
+
     while (true) {
         await sleep(5000);
         try {
             const res = await fetch(`${API_URL}/status/${analysisId}`, {
                 headers: { "Authorization": `Bearer ${getToken()}` },
             });
-            if (res.status === 401) { clearTokens(); showAuthScreen("login"); return; }
+            if (res.status === 401) {
+                stopAnalysisTimer(); clearTokens(); showAuthScreen("login"); return;
+            }
             const data = await res.json();
-            if (data.step && stepLabel) stepLabel.textContent = data.step;
-            if (data.status === "completed") { renderMultiResults(data); return; }
+
+            // El backend manda started_at, así el reloj es exacto aunque se
+            // recargue la página a mitad.
+            if (data.started_at) {
+                const t = Date.parse(data.started_at);
+                if (!isNaN(t)) _analysisStart = t;
+            }
+            if (data.step) _analysisStep = data.step;
+
+            if (data.status === "completed") {
+                stopAnalysisTimer();
+                renderMultiResults(data);
+                return;
+            }
             if (data.status === "error") throw new Error(data.error || "Error durante el análisis");
+
+            if (analysisElapsedSeconds() > ANALYSIS_TIMEOUT_SECONDS) {
+                throw new Error(
+                    `El análisis superó el tiempo máximo (${formatDuration(ANALYSIS_TIMEOUT_SECONDS)}) ` +
+                    `y se quedó en "${_analysisStep}". Las cuentas se extraen una detrás de otra, así que ` +
+                    `con varias cuentas grandes puede agotarse el tiempo de la función. ` +
+                    `Revisa los logs de CloudWatch de infra-explorer-analyzer.`
+                );
+            }
         } catch (err) {
+            stopAnalysisTimer();
             errorBox.textContent = err.message;
             errorBox.style.display = "block";
             setMultiLoading(false);
@@ -1182,14 +1348,47 @@ async function pollMultiStatus(analysisId) {
 }
 
 function renderMultiResults(data) {
-    document.getElementById("multi-resultRegion").textContent = data.region || "";
+    // Puede haber varias regiones en un mismo análisis: se listan todas, porque
+    // enseñar solo una daría a entender que todo se extrajo del mismo sitio.
+    const regiones = data.regions && data.regions.length
+        ? data.regions
+        : [...new Set((data.accounts || []).map(a => a.region).filter(Boolean))];
+    document.getElementById("multi-resultRegion").textContent =
+        regiones.length ? regiones.join(" · ") : (data.region || "");
+
+    const durEl = document.getElementById("multi-resultDuration");
+    if (durEl) {
+        durEl.textContent = Number.isFinite(data.duration_seconds)
+            ? `  ·  ⏱ ${formatDuration(data.duration_seconds)}`
+            : "";
+    }
+
+    // El resumen corto va antes que nada: responde "¿cómo se conectan?" sin que
+    // haya que leerse el informe entero.
+    const cajaResumen = document.getElementById("multi-resumen-box");
+    if (data.resumen) {
+        document.getElementById("multi-resumen").textContent = data.resumen;
+        cajaResumen.style.display = "block";
+    } else {
+        cajaResumen.style.display = "none";
+    }
+
+    renderMultiActions(data);
 
     document.getElementById("multi-accounts-summary").innerHTML = (data.accounts || []).map(a => {
         const info = a.error
             ? `<span style="font-size:11px; color:#f472b6;">⚠️ ${a.error}</span>`
             : `<span style="font-size:11px; color:var(--text-secondary);">${a.summary?.vpcs ?? 0} VPC · ${a.summary?.transit_gateways ?? 0} TGW · ${a.summary?.vpc_peerings ?? 0} peering</span>`;
+        // La región va visible por cuenta: un cliente puede tener unas en Irlanda
+        // y otras en España, y eso cambia cómo se interpretan las conexiones.
+        const reg = a.region
+            ? `<span style="font-size:10px; background:rgba(1,102,255,0.12); color:#60a5fa; border:1px solid rgba(1,102,255,0.3); padding:1px 7px; border-radius:8px;">${a.region}</span>`
+            : "";
         return `<div style="display:flex; flex-direction:column; gap:3px; padding:10px 14px; border:1px solid var(--border); border-radius:8px; border-left:3px solid ${a.color || "#0166ff"};">
-            <span style="font-size:13px; font-weight:600; color:var(--text-primary);">${a.account_name}</span>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:13px; font-weight:600; color:var(--text-primary);">${a.account_name}</span>
+                ${reg}
+            </div>
             <span style="font-size:11px; color:var(--text-secondary); font-family:monospace;">${a.account_id}</span>
             ${info}
         </div>`;
@@ -1197,18 +1396,25 @@ function renderMultiResults(data) {
 
     const conns = data.connections || [];
     document.getElementById("multi-connections").innerHTML = !conns.length
-        ? `<p style="font-size:13px; color:var(--text-secondary); margin:0;">No se detectaron conexiones directas (peering / transit gateway) entre las cuentas seleccionadas.</p>`
+        ? `<p style="font-size:13px; color:var(--text-secondary); margin:0;">No se detectaron conexiones directas (peering de VPC, Transit Gateway o peering de TGW) entre los objetivos seleccionados.</p>`
         : `<table style="width:100%; border-collapse:collapse; font-size:13px;">
             <thead><tr style="border-bottom:1px solid var(--border);">
                 <th style="text-align:left; padding:8px 10px; color:var(--text-secondary); font-size:11px; text-transform:uppercase;">Tipo</th>
                 <th style="text-align:left; padding:8px 10px; color:var(--text-secondary); font-size:11px; text-transform:uppercase;">Entre</th>
                 <th style="text-align:left; padding:8px 10px; color:var(--text-secondary); font-size:11px; text-transform:uppercase;">Detalle</th>
             </tr></thead>
-            <tbody>${conns.map(c => `<tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:8px 10px;"><span style="font-size:11px; background:rgba(1,102,255,0.12); color:#60a5fa; border:1px solid rgba(1,102,255,0.3); padding:2px 8px; border-radius:10px;">${c.type}</span></td>
-                <td style="padding:8px 10px; color:var(--text-primary);">${c.from_name} ↔ ${c.to_name}</td>
-                <td style="padding:8px 10px; color:var(--text-secondary); font-family:monospace; font-size:12px;">${c.detail}</td>
-            </tr>`).join("")}</tbody>
+            <tbody>${conns.map(c => {
+                const marcas = [];
+                if (c.cross_region) marcas.push(`<span style="font-size:10px; background:rgba(245,158,11,0.12); color:#fbbf24; border:1px solid rgba(245,158,11,0.3); padding:1px 7px; border-radius:8px;">entre regiones</span>`);
+                if (c.same_account) marcas.push(`<span style="font-size:10px; background:rgba(139,92,246,0.12); color:#a78bfa; border:1px solid rgba(139,92,246,0.3); padding:1px 7px; border-radius:8px;">misma cuenta</span>`);
+                return `<tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:8px 10px; vertical-align:top;"><span style="font-size:11px; background:rgba(1,102,255,0.12); color:#60a5fa; border:1px solid rgba(1,102,255,0.3); padding:2px 8px; border-radius:10px; white-space:nowrap;">${c.type}</span></td>
+                <td style="padding:8px 10px; color:var(--text-primary);">
+                    <div>${c.from_name} ↔ ${c.to_name}</div>
+                    ${marcas.length ? `<div style="display:flex; gap:6px; margin-top:4px; flex-wrap:wrap;">${marcas.join("")}</div>` : ""}
+                </td>
+                <td style="padding:8px 10px; color:var(--text-secondary); font-family:monospace; font-size:12px; vertical-align:top;">${c.detail}</td>
+            </tr>`; }).join("")}</tbody>
         </table>`;
 
     document.getElementById("multi-narrative").innerHTML = data.narrative ? marked.parse(data.narrative) : "";
@@ -1216,6 +1422,92 @@ function renderMultiResults(data) {
     document.getElementById("multi-form-section").style.display = "none";
     document.getElementById("multi-results-section").style.display = "block";
     setMultiLoading(false);
+}
+
+let _multiId = null;
+
+function renderMultiActions(data) {
+    const cont = document.getElementById("multi-actions");
+    if (!cont) return;
+
+    const btn = `font-size:12px; font-weight:600; padding:7px 14px; border-radius:7px; cursor:pointer;
+                 background:rgba(1,102,255,0.12); border:1px solid rgba(1,102,255,0.3); color:#60a5fa;`;
+    const hayFicheros = data.downloads && Object.keys(data.downloads).length;
+
+    cont.innerHTML = `
+        ${hayFicheros ? `
+            <button style="${btn}" onclick="downloadMulti('conexiones.md')">⬇ Informe (.md)</button>
+            <button style="${btn}" onclick="downloadMulti('conexiones.json')">⬇ Datos (.json)</button>` : ""}
+        <button style="${btn}" onclick="sendMultiToNotion(event)">📓 Enviar a Notion</button>
+        ${hayFicheros ? "" : `<span style="font-size:11px; color:var(--text-secondary);">El informe descargable no se pudo guardar.</span>`}`;
+}
+
+// Única vía de descarga. Pide la URL firmada como JSON (con el token en la
+// cabecera) y solo abre pestaña con la URL de S3 que devuelve el backend.
+// Nunca se abre una ruta del API en una pestaña: el navegador no manda ahí la
+// cabecera Authorization y el API responde {"message":"Unauthorized"}.
+async function fetchDownloadUrl(s3Prefix, filename) {
+    const res = await fetch(
+        `${API_URL}/download/${encodeURIComponent(s3Prefix)}/${encodeURIComponent(filename)}?mode=json`,
+        { headers: { "Authorization": `Bearer ${getToken()}` } }
+    );
+    if (res.status === 401) { clearTokens(); showAuthScreen("login"); return null; }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.url) return data.url;
+
+    // Respaldo: la URL firmada que quedó guardada en el status del análisis
+    const st  = await fetch(`${API_URL}/status/${encodeURIComponent(s3Prefix)}`, {
+        headers: { "Authorization": `Bearer ${getToken()}` },
+    });
+    const sd  = await st.json().catch(() => ({}));
+    const alt = sd.downloads?.[filename];
+    if (alt) return alt;
+
+    throw new Error(data.error || "El archivo no está disponible.");
+}
+
+async function downloadMulti(filename) {
+    if (!_multiId) return;
+    try {
+        const url = await fetchDownloadUrl(_multiId, filename);
+        if (url) window.open(url, "_blank", "noopener");
+    } catch (err) {
+        alert(err.message);
+    }
+}
+
+async function sendMultiToNotion(ev) {
+    if (!_multiId) return;
+    const btn      = ev.target.closest("button");
+    const original = btn.innerHTML;
+    btn.disabled   = true;
+    btn.innerHTML  = "⏳ Enviando...";
+    try {
+        // Sin notion_page_id en el cuerpo: el backend lo manda a la página
+        // interna del CMC, no a la del cliente.
+        const res  = await fetch(`${API_URL}/notion/${_multiId}`, {
+            method:  "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${getToken()}` },
+            body:    JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Error desconocido");
+
+        btn.style.background  = "rgba(16,185,129,0.12)";
+        btn.style.borderColor = "rgba(16,185,129,0.3)";
+        btn.style.color       = "#34d399";
+        btn.disabled          = false;
+        if (data.url) {
+            btn.innerHTML = "✅ Enviado · Abrir ↗";
+            btn.onclick   = (e) => { e.stopPropagation(); window.open(data.url, "_blank", "noopener"); };
+        } else {
+            btn.innerHTML = "✅ Enviado";
+        }
+    } catch (err) {
+        btn.disabled  = false;
+        btn.innerHTML = original;
+        alert(`Error al enviar a Notion: ${err.message}`);
+    }
 }
 
 function resetMultiForm() {
@@ -1528,27 +1820,10 @@ async function downloadFile(s3Prefix, region, fileKey) {
     const filename = keyMap[fileKey];
     if (!filename) return;
     try {
-        // Pedir URL fresca al backend — regenera la presigned URL en el momento
-        const res  = await fetch(`${API_URL}/download/${s3Prefix}/${filename}`, {
-            headers: { "Authorization": `Bearer ${getToken()}` },
-            redirect: "manual",
-        });
-        // El endpoint /download devuelve 302 con Location header
-        const url = res.headers.get("location") || res.url;
-        if (url && url.startsWith("http")) {
-            window.open(url, "_blank");
-        } else {
-            // Fallback: leer del status.json
-            const statusRes  = await fetch(`${API_URL}/status/${s3Prefix}`, {
-                headers: { "Authorization": `Bearer ${getToken()}` },
-            });
-            const data = await statusRes.json();
-            const freshUrl = data.downloads?.[filename];
-            if (freshUrl) window.open(freshUrl, "_blank");
-            else alert("Archivo no disponible o expirado.");
-        }
-    } catch {
-        alert("Error al obtener el archivo.");
+        const url = await fetchDownloadUrl(s3Prefix, filename);
+        if (url) window.open(url, "_blank", "noopener");
+    } catch (err) {
+        alert(err.message);
     }
 }
 

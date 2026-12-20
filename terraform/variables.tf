@@ -28,6 +28,15 @@ variable "notion_token" {
   sensitive   = true
 }
 
+# Los análisis de conexiones son lectura interna del CMC, no documentación de
+# cliente, así que no deben caer en la página del cliente. Van todos a una
+# única página contenedora nuestra. No es un secreto: es un ID de página.
+variable "notion_internal_page_id" {
+  description = "ID de la página de Notion donde se publican los análisis internos de conexiones"
+  type        = string
+  default     = ""
+}
+
 # Modelo de Bedrock. AWS marca los modelos como Legacy cada cierto tiempo y
 # dejan de responder en cuentas que no los venían usando, así que interesa
 # poder cambiarlo sin tocar código: se edita aquí y se aplica.

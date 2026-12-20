@@ -21,14 +21,15 @@ resource "aws_lambda_function" "analyzer" {
 
   environment {
     variables = {
-      OUTPUTS_BUCKET       = var.outputs_bucket_name
-      ACCOUNTS_TABLE       = aws_dynamodb_table.accounts.name
-      HISTORY_TABLE        = aws_dynamodb_table.history.name
-      NOTION_TOKEN         = var.notion_token
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.main.id
-      BEDROCK_MODEL_ID     = var.bedrock_model_id
-      BEDROCK_MAX_TOKENS   = var.bedrock_max_tokens
-      CLIENT_READER_ROLE   = var.client_reader_role_name
+      OUTPUTS_BUCKET          = var.outputs_bucket_name
+      ACCOUNTS_TABLE          = aws_dynamodb_table.accounts.name
+      HISTORY_TABLE           = aws_dynamodb_table.history.name
+      NOTION_TOKEN            = var.notion_token
+      NOTION_INTERNAL_PAGE_ID = var.notion_internal_page_id
+      COGNITO_USER_POOL_ID    = aws_cognito_user_pool.main.id
+      BEDROCK_MODEL_ID        = var.bedrock_model_id
+      BEDROCK_MAX_TOKENS      = var.bedrock_max_tokens
+      CLIENT_READER_ROLE      = var.client_reader_role_name
     }
   }
 

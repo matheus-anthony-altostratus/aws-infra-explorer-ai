@@ -161,3 +161,97 @@ class NotionGenerator:
             })
 
         return page_url
+
+    # ── Página de análisis de conexiones (lectura interna del CMC) ────────────
+
+    def _bullet(self, text: str) -> dict:
+        return {"object": "block", "type": "bulleted_list_item",
+                "bulleted_list_item": {"rich_text": [{"type": "text", "text": {"content": text[:2000]}}]}}
+
+    def create_connections_page(self,
+                                 parent_page_id: str,
+                                 group_name:     str,
+                                 regions:        list,
+                                 targets:        list,
+                                 connections:    list,
+                                 resumen:        str,
+                                 narrative:      str,
+                                 user_email:     str) -> str:
+        """Crea una subpágina con el análisis de conexiones entre cuentas.
+
+        Va a una página contenedora INTERNA, no a la del cliente: el contenido es
+        material de diagnóstico del CMC. Devuelve la URL de la página creada.
+        """
+        now      = datetime.now(timezone.utc)
+        regiones = ", ".join(r for r in (regions or []) if r) or "—"
+        titulo   = (f"Conexiones — {group_name or 'AWS'} ({regiones}) — "
+                    f"{now.strftime('%d/%m/%Y %H:%M')}")
+
+        page = self._request("POST", "/pages", {
+            "parent":     {"type": "page_id", "page_id": parent_page_id},
+            "properties": {"title": {"title": [{"type": "text", "text": {"content": titulo[:2000]}}]}},
+        })
+        page_id  = page["id"]
+        page_url = page.get("url", f"https://notion.so/{page_id.replace('-', '')}")
+
+        entre_regiones = sum(1 for c in connections if c.get("cross_region"))
+
+        blocks = [self._callout(
+            f"🏢  Cliente: {group_name or '—'}\n"
+            f"🌍  Regiones: {regiones}\n"
+            f"🎯  Objetivos (cuenta + región): {len(targets)}\n"
+            f"🔗  Conexiones detectadas: {len(connections)}"
+            + (f" ({entre_regiones} entre regiones)" if entre_regiones else "") + "\n"
+            f"👤  Analizado por: {user_email or '—'}\n"
+            f"📅  Fecha: {now.strftime('%d/%m/%Y a las %H:%M UTC')}\n"
+            f"📌  Documento de análisis interno — no es documentación de cliente",
+            "🔍")]
+
+        if resumen:
+            blocks.append(self._heading1("🧭 En resumen"))
+            blocks.append(self._paragraph(resumen))
+
+        blocks.append(self._divider())
+        blocks.append(self._heading1("🗂️ Objetivos analizados"))
+        for t in targets:
+            s = t.get("summary") or {}
+            if t.get("error"):
+                detalle = f"error: {t['error']}"
+            else:
+                detalle = (f"{s.get('vpcs', 0)} VPC · {s.get('transit_gateways', 0)} TGW · "
+                           f"{s.get('vpc_peerings', 0)} peering · {s.get('vpn_connections', 0)} VPN · "
+                           f"{s.get('direct_connect', 0)} DX")
+            blocks.append(self._bullet(
+                f"{t.get('account_name', '')} ({t.get('region', '')}) "
+                f"— {t.get('account_id', '')} — {detalle}"
+            ))
+
+        blocks.append(self._divider())
+        blocks.append(self._heading1("🔗 Conexiones detectadas"))
+        if not connections:
+            blocks.append(self._paragraph(
+                "No se detectaron conexiones directas (peering de VPC, Transit Gateway "
+                "o peering de TGW) entre los objetivos seleccionados."
+            ))
+        else:
+            for c in connections:
+                marcas = []
+                if c.get("cross_region"):
+                    marcas.append("entre regiones")
+                if c.get("same_account"):
+                    marcas.append("misma cuenta")
+                sufijo = f"  [{', '.join(marcas)}]" if marcas else ""
+                blocks.append(self._bullet(
+                    f"{c.get('type', '')}: {c.get('from_name', '')} ↔ {c.get('to_name', '')} "
+                    f"— {c.get('detail', '')}{sufijo}"
+                ))
+
+        if narrative:
+            blocks.append(self._divider())
+            blocks.append(self._heading1("📄 Explicación detallada"))
+            blocks += self._md_to_blocks(narrative)
+
+        for i in range(0, len(blocks), 100):
+            self._request("PATCH", f"/blocks/{page_id}/children", {"children": blocks[i:i + 100]})
+
+        return page_url

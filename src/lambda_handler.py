@@ -4,6 +4,8 @@ import os
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import boto3
 from boto3.dynamodb.conditions import Attr
 from core.session_manager import SessionManager
@@ -22,6 +24,9 @@ HISTORY_TABLE  = os.environ.get("HISTORY_TABLE",  "infra-explorer-history")
 NOTION_TOKEN        = os.environ.get("NOTION_TOKEN", "")
 NOTION_SECRET_NAME  = os.environ.get("NOTION_SECRET_NAME", "infra-explorer/notion-token")
 _notion_token_cache = None
+# Página contenedora de los análisis internos de conexiones. Deliberadamente
+# distinta del notion_page_id del cliente: esto es lectura del CMC, no entregable.
+NOTION_INTERNAL_PAGE_ID = os.environ.get("NOTION_INTERNAL_PAGE_ID", "").strip()
 COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
 # Rol de solo lectura que se asume en la cuenta del cliente. Se configura desde
 # Terraform (client_reader_role_name) para poder cambiarlo sin tocar código.
@@ -92,8 +97,13 @@ def _handle_analyze(event):
     try:
         body       = json.loads(event.get("body", "{}"))
 
-        # Fase 26 — si el body trae una lista account_ids, es un análisis multicuenta
-        if isinstance(body.get("account_ids"), list) and body["account_ids"]:
+        # Análisis multicuenta: lo marca una lista de objetivos (cuenta + región)
+        # o, en el formato anterior, una lista de account_ids.
+        es_multi = (
+            (isinstance(body.get("targets"), list) and body["targets"])
+            or (isinstance(body.get("account_ids"), list) and body["account_ids"])
+        )
+        if es_multi:
             return _handle_analyze_multi(event, body)
 
         account_id = body.get("account_id", "").strip()
@@ -235,24 +245,96 @@ def _run_analysis(params):
 
 # ─── Fase 26 — Análisis multicuenta ──────────────────────────────────────────
 
+def _valid_region(value):
+    """Formato de región AWS: eu-west-1, ap-southeast-2, us-gov-west-1...
+
+    Se valida porque llega del navegador y acaba en el endpoint de boto3.
+    """
+    return bool(re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", value or ""))
+
+
+def _build_targets(body):
+    """Normaliza la petición a una lista de objetivos (cuenta + región).
+
+    La unidad de análisis es el par (cuenta, región), no la cuenta: una misma
+    cuenta puede tener recursos en varias regiones y estar conectada consigo
+    misma a través de ellas (peering entre regiones, peering de TGW).
+
+    Acepta dos formatos:
+      - targets: [{"account_id": "...", "region": "..."}]  ← actual
+      - account_ids: [...] + region                        ← anterior
+    Devuelve (targets, errores).
+    """
+    raw = body.get("targets")
+    if isinstance(raw, list) and raw:
+        pairs = [
+            (str((t or {}).get("account_id", "")).strip(),
+             str((t or {}).get("region", "")).strip())
+            for t in raw
+        ]
+    else:
+        fallback = str(body.get("region", "")).strip()
+        pairs = [(str(a).strip(), fallback) for a in body.get("account_ids", [])]
+
+    targets, errores, vistos, cache = [], [], set(), {}
+    for aid, reg in pairs:
+        if not (aid.isdigit() and len(aid) == 12):
+            errores.append(f"«{aid}» no es un ID de cuenta de 12 dígitos")
+            continue
+
+        if aid not in cache:
+            cache[aid] = _find_account(aid) or {}
+        item = cache[aid]
+
+        # Sin región explícita se usa la configurada en Cuentas. No hay valor por
+        # defecto más allá de eso: analizar una región a ciegas daría un informe
+        # vacío con aspecto de correcto.
+        if not reg:
+            reg = str(item.get("default_region", "")).strip()
+        if not _valid_region(reg):
+            errores.append(f"La cuenta {aid} no tiene una región válida («{reg}»)")
+            continue
+        if (aid, reg) in vistos:        # el mismo par dos veces no aporta nada
+            continue
+        vistos.add((aid, reg))
+
+        targets.append({
+            "target_id":    f"{aid}|{reg}",
+            "account_id":   aid,
+            "account_name": item.get("account_name") or aid,
+            "group_name":   item.get("group_name", ""),
+            "color":        item.get("color") or "#0166ff",
+            "region":       reg,
+        })
+    return targets, errores
+
+
 def _handle_analyze_multi(event, body):
     try:
-        account_ids = [str(a).strip() for a in body.get("account_ids", [])]
-        account_ids = [a for a in account_ids if a.isdigit() and len(a) == 12]
-        region      = body.get("region", "eu-west-1").strip()
+        # Una sola búsqueda en DynamoDB por objetivo: _find_account hace un scan
+        # con filtro y esto corre antes de devolver el 202 al navegador.
+        accounts, errores = _build_targets(body)
 
-        if len(account_ids) < 2:
-            return _response(400, {"error": "Selecciona al menos 2 cuentas válidas (12 dígitos)"})
+        if len(accounts) < 2:
+            detalle = ". ".join(errores)
+            return _response(400, {
+                "error": "Selecciona al menos 2 objetivos (cuenta + región)."
+                         + (f" {detalle}" if detalle else "")
+            })
 
-        accounts = []
-        for aid in account_ids:
-            name, group, color = _get_account_info(aid)
-            accounts.append({"account_id": aid, "account_name": name, "group_name": group, "color": color})
-
+        # La región "principal" solo etiqueta el análisis (carpeta de estado e
+        # historial). Cada objetivo se extrae en la suya.
+        region     = accounts[0]["region"]
+        regions    = sorted({a["region"] for a in accounts})
         user_email = body.get("user_email", "").strip() or _get_user_email(event)
         multi_id   = f"multi_{str(uuid.uuid4())[:8]}"
 
-        _save_status(multi_id, {"status": "processing", "type": "multi", "region": region})
+        _save_status(multi_id, {
+            "status":  "processing",
+            "type":    "multi",
+            "region":  region,
+            "regions": regions,
+        })
 
         lambda_client.invoke(
             FunctionName=FUNCTION_NAME,
@@ -261,6 +343,7 @@ def _handle_analyze_multi(event, body):
                 "async_multi": {
                     "multi_id":   multi_id,
                     "region":     region,
+                    "regions":    regions,
                     "accounts":   accounts,
                     "user_email": user_email,
                 }
@@ -276,19 +359,37 @@ def _run_multi_analysis(params):
     multi_id   = params["multi_id"]
     region     = params["region"]
     accounts   = params["accounts"]
+    regions    = params.get("regions") or sorted({a.get("region") or region for a in accounts})
     user_email = params.get("user_email", "")
 
+    started     = time.time()
+    started_iso = _now_iso()
+
     def step(label):
-        _save_status(multi_id, {"status": "processing", "type": "multi", "region": region, "step": label})
+        # started_at viaja en cada escritura porque _save_status reemplaza el
+        # objeto entero. Es lo que hace que el cronómetro siga siendo exacto
+        # aunque se recargue la página a mitad del análisis.
+        _save_status(multi_id, {
+            "status":          "processing",
+            "type":            "multi",
+            "region":          region,
+            "regions":         regions,
+            "step":            label,
+            "started_at":      started_iso,
+            "elapsed_seconds": round(time.time() - started),
+        })
 
     try:
-        collected = []   # [{account_id, account_name, color, infra, error}]
+        collected = []   # un elemento por objetivo (cuenta + región)
         for acc in accounts:
-            aid = acc["account_id"]
-            step(f"🔍 Extrayendo {acc['account_name']} ({aid})...")
+            aid        = acc["account_id"]
+            acc_region = acc.get("region") or region
+            acc        = {**acc, "region": acc_region,
+                          "target_id": acc.get("target_id") or f"{aid}|{acc_region}"}
+            step(f"🔍 Extrayendo {acc['account_name']} ({acc_region})...")
             try:
                 role_arn = f"arn:aws:iam::{aid}:role/{CLIENT_READER_ROLE}"
-                session  = SessionManager(region_name=region, role_arn=role_arn)
+                session  = SessionManager(region_name=acc_region, role_arn=role_arn)
                 infra    = InfraOrchestrator(session=session).collect()
                 collected.append({**acc, "infra": infra, "error": None})
             except Exception as e:
@@ -297,12 +398,28 @@ def _run_multi_analysis(params):
         step("🔗 Correlacionando conexiones entre cuentas...")
         connections = _correlate_accounts(collected)
 
+        # Las dos llamadas a Bedrock van en paralelo: el resumen corto es el que
+        # se lee primero en pantalla, pero no tiene por qué esperar a la larga.
+        # El generador se crea AQUÍ, en el hilo principal, y se comparte: los
+        # clientes de boto3 sí son thread-safe, pero la sesión por defecto que
+        # usa boto3.client() no lo es, y crearlo dentro de cada hilo la compartía.
         step("📝 Generando explicación con IA...")
-        narrative = _multi_narrative(region, collected, connections)
+        generador = _bedrock_generator()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_resumen   = pool.submit(_multi_resumen,   region, collected, connections, generador)
+            f_narrativa = pool.submit(_multi_narrative, region, collected, connections, generador)
+            resumen   = f_resumen.result()
+            narrative = f_narrativa.result()
 
         accounts_summary = []
         for c in collected:
-            entry = {"account_id": c["account_id"], "account_name": c["account_name"], "color": c["color"]}
+            entry = {
+                "target_id":    c.get("target_id"),
+                "account_id":   c["account_id"],
+                "account_name": c["account_name"],
+                "color":        c["color"],
+                "region":       c.get("region") or region,
+            }
             if c["error"]:
                 entry["error"] = c["error"]
             else:
@@ -316,121 +433,440 @@ def _run_multi_analysis(params):
                 }
             accounts_summary.append(entry)
 
-        _save_status(multi_id, {
+        resultado = {
             "status":      "completed",
             "type":        "multi",
             "region":      region,
+            "regions":     regions,
             "accounts":    accounts_summary,
             "connections": connections,
+            "resumen":     resumen,
             "narrative":   narrative,
+            "user_email":  user_email,
+            "group_name":  (accounts[0].get("group_name") if accounts else "") or "",
             "timestamp":   _now_iso(),
-        })
+            "started_at":  started_iso,
+            "duration_seconds": round(time.time() - started),
+        }
 
+        # El informe se deja en S3 para poder descargarlo. Antes el análisis
+        # multicuenta solo escribía status.json, así que no había nada que bajar
+        # y los botones de descarga del Historial apuntaban a un objeto vacío.
+        step("☁️ Guardando el informe...")
+        resultado["downloads"] = _subir_informe_multi(multi_id, resultado)
+
+        _save_status(multi_id, resultado)
+
+        # En el historial la cuenta puede repetirse (misma cuenta, dos regiones):
+        # se listan los IDs sin duplicar y los nombres se etiquetan con su región.
+        ids_unicos = list(dict.fromkeys(a["account_id"] for a in accounts))
+        etiquetas  = [f"{a['account_name']} ({a.get('region') or region})" for a in accounts]
         _save_history({
             "analysis_id":  multi_id,
             "s3_prefix":    multi_id,
             "timestamp":    _now_iso(),
             "type":         "multi",
-            "account_id":   ",".join(a["account_id"] for a in accounts),
-            "account_name": " + ".join(a["account_name"] for a in accounts),
-            "region":       region,
+            "account_id":   ",".join(ids_unicos),
+            "account_name": " + ".join(etiquetas),
+            "region":       ", ".join(regions),
             "user_email":   user_email,
             "status":       "completed",
         })
     except Exception as e:
-        _save_status(multi_id, {"status": "error", "type": "multi", "error": str(e)})
+        _save_status(multi_id, {"status": "error", "type": "multi", "error": str(e),
+                                "started_at": started_iso,
+                                "duration_seconds": round(time.time() - started)})
+
+
+def _target_of(c):
+    """Clave de un objetivo: cuenta + región."""
+    return c.get("target_id") or f"{c['account_id']}|{c.get('region', '')}"
 
 
 def _correlate_accounts(collected):
-    """Detecta conexiones entre cuentas cruzando IDs de recursos (sin IA)."""
-    vpc_owner    = {}    # vpc_id -> account_id
-    tgw_accounts = {}    # tgw_id -> set(account_id)
+    """Detecta conexiones cruzando IDs de recursos (sin IA).
+
+    Se indexa por objetivo (cuenta + región), no por cuenta. Indexar por cuenta
+    hacía que una misma cuenta analizada en dos regiones colapsara en una sola
+    clave: el filtro `a == b` de add() descartaba en silencio sus conexiones
+    entre regiones, que son perfectamente válidas (peering de VPC y de TGW
+    funcionan entre regiones).
+    """
+    vpc_owner    = {}    # vpc_id -> target_id
+    tgw_owner    = {}    # tgw_id -> target_id (dueño visible en esa región)
+    tgw_targets  = {}    # tgw_id -> set(target_id)  ← detecta TGW compartido por RAM
+
     for c in collected:
         if not c["infra"]:
             continue
-        aid = c["account_id"]
+        tid = _target_of(c)
         for vpc in c["infra"].vpcs:
-            vpc_owner[vpc.resource_id] = aid
+            vpc_owner[vpc.resource_id] = tid
         for tgw in c["infra"].transit_gateways:
-            tgw_accounts.setdefault(tgw.resource_id, set()).add(aid)
+            tgw_owner.setdefault(tgw.resource_id, tid)
+            tgw_targets.setdefault(tgw.resource_id, set()).add(tid)
 
-    name_of     = {c["account_id"]: c["account_name"] for c in collected}
+    # Etiqueta con región: si la misma cuenta sale dos veces, hay que poder
+    # distinguir los dos extremos en la tabla de conexiones.
+    meta = {
+        _target_of(c): {
+            "name":       f"{c['account_name']} ({c.get('region', '')})",
+            "account_id": c["account_id"],
+            "region":     c.get("region", ""),
+        }
+        for c in collected
+    }
+
     connections = []
     seen        = set()
 
     def add(a, b, ctype, detail):
-        if a == b:
+        if a == b:                      # mismo objetivo: no es una conexión
             return
         key = tuple(sorted([a, b]) + [ctype, detail])
         if key in seen:
             return
         seen.add(key)
+        ma = meta.get(a, {})
+        mb = meta.get(b, {})
         connections.append({
-            "type": ctype,
-            "from": a, "from_name": name_of.get(a, a),
-            "to":   b, "to_name":   name_of.get(b, b),
-            "detail": detail,
+            "type":         ctype,
+            "from":         a,
+            "from_name":    ma.get("name", a),
+            "from_region":  ma.get("region", ""),
+            "from_account": ma.get("account_id", ""),
+            "to":           b,
+            "to_name":      mb.get("name", b),
+            "to_region":    mb.get("region", ""),
+            "to_account":   mb.get("account_id", ""),
+            # Estos dos flags son los que hacen legible el resultado: distinguen
+            # "otra cuenta" de "otra región de la misma cuenta".
+            "cross_region": bool(ma.get("region") and mb.get("region")
+                                 and ma["region"] != mb["region"]),
+            "same_account": bool(ma.get("account_id")
+                                 and ma.get("account_id") == mb.get("account_id")),
+            "detail":       detail,
         })
 
     for c in collected:
         if not c["infra"]:
             continue
-        aid = c["account_id"]
+        tid = _target_of(c)
 
-        # VPC Peering: si la VPC del otro lado pertenece a otra cuenta del set
+        # VPC Peering: si la VPC del otro lado la hemos extraído en otro objetivo
         for p in c["infra"].vpc_peerings:
             for other_vpc in (p.requester_vpc_id, p.accepter_vpc_id):
                 owner = vpc_owner.get(other_vpc)
-                if owner and owner != aid:
-                    add(aid, owner, "VPC Peering", f"{p.requester_vpc_id} ↔ {p.accepter_vpc_id}")
+                if owner and owner != tid:
+                    add(tid, owner, "VPC Peering", f"{p.requester_vpc_id} ↔ {p.accepter_vpc_id}")
 
-        # TGW: attachments que apuntan a VPCs de otra cuenta
         for tgw in c["infra"].transit_gateways:
             for att in tgw.attachments:
-                owner = vpc_owner.get(att.resource_id_ref)
-                if owner and owner != aid:
-                    add(aid, owner, "Transit Gateway", f"TGW {tgw.resource_id} ↔ {att.resource_id_ref}")
+                ref = att.resource_id_ref or ""
+                rtype = (att.resource_type or "").lower()
 
-    # TGW compartido: el mismo tgw_id aparece en varias cuentas
-    for tgw_id, accs in tgw_accounts.items():
-        accs = list(accs)
-        for i in range(len(accs)):
-            for j in range(i + 1, len(accs)):
-                add(accs[i], accs[j], "Transit Gateway", f"TGW compartido {tgw_id}")
+                # Attachment de VPC apuntando a una VPC de otro objetivo
+                if ref.startswith("vpc-") or rtype == "vpc":
+                    owner = vpc_owner.get(ref)
+                    if owner and owner != tid:
+                        add(tid, owner, "Transit Gateway",
+                            f"TGW {tgw.resource_id} ↔ {ref}")
+
+                # Peering de TGW: el attachment apunta al TGW del otro extremo.
+                # Si ese TGW está en el set, la conexión queda confirmada por
+                # ambos lados; si no, no se añade nada (sin falsos positivos).
+                elif rtype in ("peering", "tgw-peering") or ref.startswith("tgw-"):
+                    owner = tgw_owner.get(ref)
+                    if owner and owner != tid:
+                        # Cada región ve el par en orden inverso (la suya primero).
+                        # Se ordenan los IDs para que el detalle sea idéntico desde
+                        # los dos lados y la deduplicación de add() lo reconozca.
+                        add(tid, owner, "TGW Peering",
+                            " ↔ ".join(sorted([tgw.resource_id, ref])))
+
+    # TGW compartido por RAM: el mismo tgw_id aparece en varios objetivos
+    for tgw_id, tids in tgw_targets.items():
+        tids = sorted(tids)
+        for i in range(len(tids)):
+            for j in range(i + 1, len(tids)):
+                add(tids[i], tids[j], "Transit Gateway", f"TGW compartido {tgw_id}")
 
     return connections
 
 
-def _multi_narrative(region, collected, connections):
-    """Pide a Bedrock una explicación en lenguaje natural de la topología."""
-    summary = {
-        "region": region,
-        "accounts": [
+def _bedrock_generator():
+    prompts_dir = os.path.join(os.path.dirname(__file__), "prompts")
+    return BedrockGenerator(region_name=BEDROCK_REGION, prompts_dir=prompts_dir)
+
+
+MULTI_MD   = "conexiones.md"
+MULTI_JSON = "conexiones.json"
+
+
+def _informe_multi_md(datos):
+    """Informe en Markdown del análisis de conexiones, para descargar."""
+    regiones = ", ".join(datos.get("regions") or [])
+    cuentas  = datos.get("accounts") or []
+    conns    = datos.get("connections") or []
+    fecha    = datetime.now(timezone.utc).strftime("%d/%m/%Y a las %H:%M UTC")
+
+    L = [f"# Conexiones entre cuentas — {datos.get('group_name') or 'AWS'}", ""]
+    L += [f"- **Regiones analizadas:** {regiones or '—'}",
+          f"- **Objetivos (cuenta + región):** {len(cuentas)}",
+          f"- **Conexiones detectadas:** {len(conns)}",
+          f"- **Analizado por:** {datos.get('user_email') or '—'}",
+          f"- **Fecha:** {fecha}", ""]
+
+    if datos.get("resumen"):
+        L += ["## En resumen", "", datos["resumen"], ""]
+
+    L += ["## Objetivos analizados", "",
+          "| Cuenta | ID | Región | VPC | TGW | Peering | VPN | DX | Estado |",
+          "|---|---|---|---|---|---|---|---|---|"]
+    for a in cuentas:
+        s = a.get("summary") or {}
+        estado = f"⚠️ {a['error']}" if a.get("error") else "OK"
+        L.append(
+            f"| {a.get('account_name','')} | `{a.get('account_id','')}` | {a.get('region','')} "
+            f"| {s.get('vpcs','—')} | {s.get('transit_gateways','—')} | {s.get('vpc_peerings','—')} "
+            f"| {s.get('vpn_connections','—')} | {s.get('direct_connect','—')} | {estado} |"
+        )
+    L.append("")
+
+    L += ["## Conexiones detectadas", ""]
+    if not conns:
+        L += ["No se detectaron conexiones directas (peering de VPC, Transit Gateway "
+              "o peering de TGW) entre los objetivos seleccionados.", ""]
+    else:
+        L += ["| Tipo | Entre | Detalle | Entre regiones | Misma cuenta |",
+              "|---|---|---|---|---|"]
+        for c in conns:
+            L.append(
+                f"| {c.get('type','')} | {c.get('from_name','')} ↔ {c.get('to_name','')} "
+                f"| `{c.get('detail','')}` | {'sí' if c.get('cross_region') else 'no'} "
+                f"| {'sí' if c.get('same_account') else 'no'} |"
+            )
+        L.append("")
+
+    if datos.get("narrative"):
+        L += ["## Explicación detallada", "", datos["narrative"], ""]
+
+    L += ["---", "",
+          "_Generado por AWS Infra Explorer AI (CMC Altostratus). "
+          "Documento de análisis interno._"]
+    return "\n".join(L)
+
+
+def _subir_informe_multi(multi_id, datos):
+    """Sube el informe a S3 y devuelve {fichero: presigned url}.
+
+    Si falla la subida no se tumba el análisis: el resultado ya está calculado y
+    se sigue viendo en pantalla, solo se queda sin descarga.
+    """
+    enlaces = {}
+    ficheros = {
+        MULTI_MD:   (_informe_multi_md(datos), "text/markdown; charset=utf-8"),
+        MULTI_JSON: (json.dumps({k: v for k, v in datos.items() if k != "downloads"},
+                                ensure_ascii=False, indent=2, default=str),
+                     "application/json; charset=utf-8"),
+    }
+    for nombre, (contenido, tipo) in ficheros.items():
+        try:
+            clave = f"{multi_id}/{nombre}"
+            s3_client.put_object(
+                Bucket=OUTPUTS_BUCKET, Key=clave,
+                Body=contenido.encode("utf-8"), ContentType=tipo,
+            )
+            enlaces[nombre] = _generate_presigned_url(clave)
+        except Exception as e:
+            print(f"No se pudo subir {nombre} de {multi_id}: {e}")
+    return enlaces
+
+
+def _multi_resumen(region, collected, connections, generador=None):
+    """Respuesta corta y en prosa a «¿cómo se conectan estas cuentas?».
+
+    Va aparte de la narrativa larga porque son dos preguntas distintas: esta se
+    lee en quince segundos y es lo primero que aparece en pantalla. El payload
+    es mínimo a propósito, solo lo necesario para responderla.
+    """
+    datos = {
+        "emplazamientos": [
             {
-                "account_id":       c["account_id"],
-                "account_name":     c["account_name"],
-                "error":            c["error"],
-                "vpcs":             [{"id": v.resource_id, "name": v.name, "cidr": v.cidr_block} for v in c["infra"].vpcs] if c["infra"] else [],
-                "transit_gateways": [t.resource_id for t in c["infra"].transit_gateways] if c["infra"] else [],
-                "vpn_connections":  len(c["infra"].vpn_connections) if c["infra"] else 0,
-                "direct_connect":   len(c["infra"].direct_connect_connections) if c["infra"] else 0,
+                "cuenta": c["account_name"],
+                "region": c.get("region") or region,
+                "error":  c["error"],
+                "vpcs":   len(c["infra"].vpcs) if c["infra"] else 0,
+                "tgws":   [t.resource_id for t in c["infra"].transit_gateways] if c["infra"] else [],
+                "peerings_vpc": len(c["infra"].vpc_peerings) if c["infra"] else 0,
+                # La salida al exterior va con detalle suficiente para describirla
+                # sin tener que decir "no puedo afirmar nada": si la VPN cuelga de
+                # un TGW se sabe por qué camino entra el tráfico de fuera.
+                "vpns": [
+                    {"id": v.resource_id, "state": v.state,
+                     "colgada_de_tgw": v.transit_gateway_id or None,
+                     "cgw": v.customer_gateway_id or None}
+                    for v in c["infra"].vpn_connections
+                ] if c["infra"] else [],
+                "direct_connect": [
+                    {"id": d.resource_id, "state": d.state, "ancho_banda": d.bandwidth,
+                     "ubicacion": d.location}
+                    for d in c["infra"].direct_connect_connections
+                ] if c["infra"] else [],
+                # Un attachment de DX Gateway en el TGW es la señal de que el
+                # Direct Connect entra por ahí, aunque la conexión física viva en
+                # otra cuenta y por eso no aparezca en direct_connect.
+                "attachments_dxgw_en_tgw": [
+                    a.resource_id_ref
+                    for t in c["infra"].transit_gateways for a in t.attachments
+                    if (a.resource_type or "").lower() == "direct-connect-gateway"
+                ] if c["infra"] else [],
             }
             for c in collected
         ],
+        "conexiones": [
+            {"tipo": x["type"], "de": x["from_name"], "a": x["to_name"],
+             "detalle": x["detail"], "entre_regiones": x["cross_region"],
+             "misma_cuenta": x["same_account"]}
+            for x in connections
+        ],
+    }
+    prompt = (
+        "Responde en español, en MÁXIMO 5 frases, a esta pregunta: ¿cómo se conectan entre sí estos "
+        "emplazamientos de AWS, y por dónde entra el tráfico de fuera?\n\n"
+        "Escribe para un ingeniero de operaciones que quiere entenderlo de un vistazo, antes de leer el "
+        "informe completo. Reglas estrictas:\n"
+        "- Prosa corrida. Nada de listas, tablas, títulos ni Markdown.\n"
+        "- Empieza por el mecanismo que une los emplazamientos entre sí (Transit Gateway, peering de VPC...) "
+        "y di quién hace de centro si hay uno.\n"
+        "- Cita como mucho UN identificador de recurso, el del elemento central. El resto, por su nombre.\n"
+        "- Si NO hay ninguna conexión entre los emplazamientos, dilo en la primera frase sin rodeos.\n"
+        "- Dedica UNA frase a la conectividad con el exterior: VPN y Direct Connect. Son enlaces hacia fuera "
+        "(on-premise o terceros), NO son conexiones entre estas cuentas, y debes decirlo así de claro. "
+        "Di cuántas VPN hay y de qué TGW cuelgan si el campo 'colgada_de_tgw' lo indica. Si "
+        "'attachments_dxgw_en_tgw' no está vacío, el Direct Connect entra por ese TGW aunque la lista "
+        "'direct_connect' esté vacía, porque la conexión física vive en otra cuenta: dilo tal cual, sin "
+        "limitarte a decir que no puedes afirmarlo.\n"
+        "- No digas «no puedo afirmar» sobre algo que sí está en el JSON. Reserva esa fórmula para lo que "
+        "de verdad falte, y como mucho en media frase.\n"
+        "- No repitas cifras que ya se ven en pantalla ni enumeres todas las conexiones una por una.\n\n"
+        f"```json\n{json.dumps(datos, ensure_ascii=False, separators=(',', ':'), default=str)}\n```"
+    )
+    try:
+        texto = (generador or _bedrock_generator())._invoke(prompt)
+        return (texto or "").strip()
+    except Exception as e:
+        return f"No se pudo generar el resumen: {e}"
+
+
+MAX_ATTACHMENTS_POR_TGW = 80
+
+
+def _resumen_red(c, region):
+    """Datos de red de un objetivo para la narrativa.
+
+    Antes solo viajaban los IDs de los TGW y un contador de VPN/DX, así que el
+    modelo no podía decir si los TGW estaban enlazados y respondía que el JSON
+    no traía attachments. Los extractores sí los recogen: aquí se incluyen.
+    """
+    base = {
+        "target_id":    _target_of(c),
+        "account_id":   c["account_id"],
+        "account_name": c["account_name"],
+        "region":       c.get("region") or region,
+        "error":        c["error"],
+    }
+    infra = c["infra"]
+    if not infra:
+        return base
+
+    tgws = []
+    for t in infra.transit_gateways:
+        attachments = t.attachments[:MAX_ATTACHMENTS_POR_TGW]
+        tgw = {
+            "id":          t.resource_id,
+            "asn":         t.amazon_asn,
+            "state":       t.state,
+            "attachments": [
+                {"id": a.resource_id, "tipo": a.resource_type,
+                 "apunta_a": a.resource_id_ref, "state": a.state}
+                for a in attachments
+            ],
+            # Una ruta en blackhole es la pista típica de un attachment borrado
+            # que dejó la ruta atrás: merece salir en los puntos de atención.
+            "rutas_blackhole": sum(
+                1 for rt in t.route_tables for r in rt.routes if r.state == "blackhole"
+            ),
+            "rutas_totales": sum(len(rt.routes) for rt in t.route_tables),
+        }
+        omitidos = len(t.attachments) - len(attachments)
+        if omitidos > 0:
+            tgw["attachments_omitidos"] = omitidos
+        tgws.append(tgw)
+
+    base.update({
+        "vpcs": [
+            {"id": v.resource_id, "name": v.name, "cidr": v.cidr_block}
+            for v in infra.vpcs
+        ],
+        "vpc_peerings": [
+            {"id": p.resource_id, "vpc_solicitante": p.requester_vpc_id,
+             "cidr_solicitante": p.requester_cidr, "vpc_aceptante": p.accepter_vpc_id,
+             "cidr_aceptante": p.accepter_cidr, "state": p.state}
+            for p in infra.vpc_peerings
+        ],
+        "transit_gateways": tgws,
+        "vpn_connections": [
+            {"id": v.resource_id, "state": v.state, "tipo": v.type,
+             "tgw": v.transit_gateway_id, "vgw": v.vpn_gateway_id,
+             "cgw": v.customer_gateway_id}
+            for v in infra.vpn_connections
+        ],
+        "direct_connect": [
+            {"id": d.resource_id, "state": d.state, "ancho_banda": d.bandwidth,
+             "ubicacion": d.location}
+            for d in infra.direct_connect_connections
+        ],
+    })
+    return base
+
+
+def _multi_narrative(region, collected, connections, generador=None):
+    """Pide a Bedrock una explicación en lenguaje natural de la topología."""
+    summary = {
+        # Lista, no una sola región: un análisis puede abarcar varias y poner
+        # aquí una única región inducía al modelo a redactar como si todo
+        # estuviera en el mismo sitio.
+        "regions": sorted({c.get("region") or region for c in collected}),
+        "accounts": [_resumen_red(c, region) for c in collected],
         "connections": connections,
     }
     prompt = (
-        "Eres un arquitecto de redes AWS. A partir de este JSON con varias cuentas de un cliente y las "
-        "conexiones detectadas entre ellas, explica en español, de forma clara y para un ingeniero de operaciones, "
-        "cómo están interconectadas. Usa Markdown. Incluye: (1) qué hay en cada cuenta a nivel de red, "
-        "(2) cómo se conectan entre sí (peering, transit gateway, etc.) citando los IDs, y (3) puntos de atención "
-        "para diagnosticar problemas de conectividad. Si una cuenta tiene 'error', indícalo. No inventes recursos "
-        "ni conexiones que no estén en el JSON.\n\n"
+        "Eres un arquitecto de redes AWS. A partir de este JSON, explica en español, de forma clara y para un "
+        "ingeniero de operaciones, cómo está interconectada la infraestructura. Usa Markdown.\n\n"
+        "La unidad de análisis es el par cuenta + región ('target_id'): una misma 'account_id' puede aparecer "
+        "VARIAS VECES con regiones distintas, y eso no es un error ni un duplicado. Trátalas como dos "
+        "emplazamientos de la misma cuenta y refiérete a cada uno por su nombre y su región.\n\n"
+        "Incluye: (1) qué hay a nivel de red en cada cuenta y región, indicando SIEMPRE la región; "
+        "(2) cómo se conectan entre sí citando los IDs de los recursos; y (3) puntos de atención para "
+        "diagnosticar problemas de conectividad.\n\n"
+        "Cada transit gateway trae sus 'attachments' con el campo 'tipo' ('vpc', 'vpn', 'peering', "
+        "'direct-connect-gateway'...) y 'apunta_a' con el recurso del otro extremo. Úsalos para decir a qué "
+        "está enlazado cada TGW de verdad; un TGW sin attachments está desplegado pero sin uso, y conviene "
+        "decirlo. 'rutas_blackhole' mayor que cero indica rutas que apuntan a un attachment que ya no existe: "
+        "mencionalo en los puntos de atención. Si aparece 'attachments_omitidos', la lista venía recortada y "
+        "debes advertirlo en vez de dar por cerrado el inventario.\n\n"
+        "En las conexiones, el campo 'cross_region' indica que une dos regiones distintas y 'same_account' "
+        "que ambos extremos son la misma cuenta. Señala de forma explícita las que sean entre regiones y "
+        "explica qué implican (latencia añadida, coste del tráfico entre regiones, rutas que hay que revisar "
+        "en ambos extremos). Si una conexión es entre regiones Y de la misma cuenta, dilo claramente: suele "
+        "ser una arquitectura de respaldo o de recuperación ante desastres.\n\n"
+        "Si un objetivo tiene 'error', indícalo y advierte de que su parte del mapa está incompleta. "
+        "No inventes recursos ni conexiones que no estén en el JSON.\n\n"
         f"```json\n{json.dumps(summary, indent=2, default=str)}\n```"
     )
     try:
-        prompts_dir = os.path.join(os.path.dirname(__file__), "prompts")
-        return BedrockGenerator(region_name=BEDROCK_REGION, prompts_dir=prompts_dir)._invoke(prompt)
+        return (generador or _bedrock_generator())._invoke(prompt)
     except Exception as e:
         return f"No se pudo generar la explicación con IA: {e}"
 
@@ -451,13 +887,31 @@ def _handle_status(event):
 
 
 def _handle_download(event):
+    """Devuelve la URL firmada del fichero.
+
+    Con ?mode=json responde 200 con {"url": ...} en vez de un 302. El navegador
+    no puede leer la cabecera Location de una redirección pedida con
+    redirect:"manual" (la respuesta es opaca), así que el frontend se quedaba sin
+    URL y acababa abriendo en una pestaña la propia ruta del API, que sin la
+    cabecera Authorization devuelve {"message":"Unauthorized"}.
+    """
     try:
         params      = event.get("pathParameters", {})
         analysis_id = params.get("analysis_id")
         filename    = params.get("filename")
         if not analysis_id or not filename:
             return _response(400, {"error": "Parámetros inválidos"})
-        url = _generate_presigned_url(f"{analysis_id}/{filename}")
+
+        clave = f"{analysis_id}/{filename}"
+        try:
+            s3_client.head_object(Bucket=OUTPUTS_BUCKET, Key=clave)
+        except Exception:
+            return _response(404, {"error": f"El fichero «{filename}» no existe en este análisis"})
+
+        url = _generate_presigned_url(clave)
+        qs  = event.get("queryStringParameters") or {}
+        if (qs.get("mode") or "").lower() == "json":
+            return _response(200, {"url": url, "filename": filename})
         return _response(302, {}, headers={"Location": url})
     except Exception as e:
         return _response(500, {"error": str(e)})
@@ -1000,15 +1454,26 @@ def _handle_notion(event):
         if not s3_prefix:
             return _response(400, {"error": "s3_prefix requerido"})
 
-        body            = json.loads(event.get("body", "{}"))
-        notion_page_id  = body.get("notion_page_id", "").strip()
-        if not notion_page_id:
-            return _response(400, {"error": "notion_page_id requerido — configúralo en el Service Profile del cliente"})
+        body = json.loads(event.get("body", "{}"))
 
         # Leer el análisis de S3
         status = _get_status(s3_prefix)
         if not status or status.get("status") != "completed":
             return _response(400, {"error": "El análisis no está completado o no existe"})
+
+        # Los análisis de conexiones van a la página interna del CMC, no a la del
+        # cliente: son material de diagnóstico nuestro, no un entregable.
+        if status.get("type") == "multi":
+            notion_page_id = NOTION_INTERNAL_PAGE_ID or body.get("notion_page_id", "").strip()
+            if not notion_page_id:
+                return _response(400, {"error":
+                    "Falta la página interna de Notion. Configura notion_internal_page_id "
+                    "en terraform/envs/cmc.tfvars y vuelve a desplegar."})
+            return _notion_conexiones(event, s3_prefix, status, notion_page_id, notion_token)
+
+        notion_page_id = body.get("notion_page_id", "").strip()
+        if not notion_page_id:
+            return _response(400, {"error": "notion_page_id requerido — configúralo en el Service Profile del cliente"})
 
         # Generar URL pública temporal del SVG si existe (24h)
         diagram_url = None
@@ -1041,6 +1506,24 @@ def _handle_notion(event):
 
     except Exception as e:
         return _response(500, {"error": str(e)})
+
+
+def _notion_conexiones(event, s3_prefix, status, notion_page_id, notion_token):
+    """Publica un análisis de conexiones en la página interna del CMC."""
+    from generators.notion_generator import NotionGenerator
+    notion   = NotionGenerator(notion_token)
+    page_url = notion.create_connections_page(
+        parent_page_id = notion_page_id,
+        group_name     = status.get("group_name", ""),
+        regions        = status.get("regions") or [status.get("region", "")],
+        targets        = status.get("accounts") or [],
+        connections    = status.get("connections") or [],
+        resumen        = status.get("resumen", ""),
+        narrative      = status.get("narrative", ""),
+        user_email     = status.get("user_email", "") or _get_user_email(event),
+    )
+    return _response(200, {"url": page_url})
+
 
 # ─── Health Score & Alerts ───────────────────────────────────────────────────
 

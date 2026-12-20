@@ -24,6 +24,12 @@ frontend_url = "https://do7uywlc5mh9.cloudfront.net"
 # Vacío: el token real va a Secrets Manager de la cuenta de salto, en el
 # secreto infra-explorer/notion-token
 notion_token = ""
+# PENDIENTE: página de Notion donde caen los análisis de conexiones. Es lectura
+# interna del CMC, no documentación de cliente, por eso NO usa el notion_page_id
+# del Service Profile. Crea una página (p. ej. "Análisis de red — CMC"), dale
+# acceso a la integración y pega aquí su ID (los 32 caracteres de la URL).
+# Mientras esté vacío, el botón "Enviar a Notion" de Conexiones avisa y no envía.
+notion_internal_page_id = ""
 
 # Rol estándar de la organización, ya presente en las cuentas de la cartera.
 # Verificado en ONCE Servicios ZGZ: confía en arn:aws:iam::775200083508:root

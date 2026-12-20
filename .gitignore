@@ -47,5 +47,10 @@ outputs/
 # Terraform y su contenido depende de la cuenta AWS donde se despliegue
 frontend/config.js
 
+# Borradores de importación: llevan Account IDs de clientes y page IDs de Notion.
+# Se regeneran con los scripts, no hace falta versionarlos.
+scripts/accounts_draft.csv
+scripts/notion_pages_draft.csv
+
 # Build
 build/
